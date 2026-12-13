@@ -1,0 +1,393 @@
+mod pdf;
+
+import ( std.io, std.math )
+
+/** one command of an SVG path and its numbers */
+class svg_command {
+    letter : _int64;
+    args : list<decimal> = new list<decimal>();
+
+    svg_command(letter: _int64) {
+        self->letter = letter;
+    }
+}
+
+/**
+ * Draws an SVG path (the `d` attribute of a `<path>`) with a canvas's path operators: M, L, H, V, C, S,
+ * Q, T, A and Z in both cases; arcs become Bezier curves. A port of pdfkit's SVGPath (whose parser comes
+ * from SVGO).
+ *
+ *     pdf_svg_path.apply(canvas, "M 10 10 L 100 10 Q 150 60 100 110 Z");
+ *     pdf_svg_path.parse("M0 0 a5 5 0 0110 10")      // the commands, flags of an arc read as single digits
+ *
+ * A path that is not well formed is drawn up to the first fault, as SVG renderers do.
+ */
+class pdf_svg_path {
+    private canvas : pdf_canvas;
+    private cx : decimal = 0;
+    private cy : decimal = 0;
+    private px : decimal = 0;
+    private py : decimal = 0;
+    private has_control : bool = false;
+    private sx : decimal = 0;
+    private sy : decimal = 0;
+    private prev : _int64 = 0;
+
+    private pdf_svg_path(canvas: pdf_canvas) {
+        self->canvas = canvas;
+    }
+
+    /** draws `path` on `canvas` */
+    static def apply(canvas: pdf_canvas, path: string) {
+        runner := new pdf_svg_path(canvas);
+        commands := parse(path);
+        for(i : _int64 = 0; i < commands.size(); i++) {
+            runner.run(commands.at(i));
+        }
+    }
+
+    /** how many numbers each command takes */
+    private static def parameter_count(c: _int64) : _int64 {
+        if(c == 'A' || c == 'a') { return 7; }
+        if(c == 'C' || c == 'c') { return 6; }
+        if(c == 'H' || c == 'h' || c == 'V' || c == 'v') { return 1; }
+        if(c == 'L' || c == 'l' || c == 'M' || c == 'm' || c == 'T' || c == 't') { return 2; }
+        if(c == 'Q' || c == 'q' || c == 'S' || c == 's') { return 4; }
+        if(c == 'Z' || c == 'z') { return 0; }
+        return 0 - 1;
+    }
+
+    private static def is_command(c: _int64) : bool {
+        return parameter_count(c) >= 0;
+    }
+
+    private static def is_space(c: _int64) : bool {
+        return c == 0x20 || c == 0x9 || c == 0xd || c == 0xa;
+    }
+
+    private static def is_digit(c: _int64) : bool {
+        return c >= '0' && c <= '9';
+    }
+
+    /**
+     * Reads a number at `cursor`; `result[0]` is the index of its last character and `result[1]` its value.
+     * Returns false when there is no number.
+     */
+    private static def read_number(d: _int8[], cursor: _int64, result: decimal[]) : bool {
+        i : _int64 = cursor;
+        start : _int64 = cursor;
+        state : _int64 = 0;      // 0 none, 1 sign, 2 whole, 3 decimal point, 4 decimal, 5 e, 6 exponent sign, 7 exponent
+        while(i < sizeof(d)) {
+            c : _int64 = d[i];
+            if(c == '+' || c == '-') {
+                if(state == 0) { state = 1; i++; continue; }
+                if(state == 5) { state = 6; i++; continue; }
+            }
+            if(is_digit(c)) {
+                if(state == 0 || state == 1 || state == 2) { state = 2; i++; continue; }
+                if(state == 3 || state == 4) { state = 4; i++; continue; }
+                if(state == 5 || state == 6 || state == 7) { state = 7; i++; continue; }
+            }
+            if(c == '.') {
+                if(state == 0 || state == 1 || state == 2) { state = 3; i++; continue; }
+            }
+            if(c == 'E' || c == 'e') {
+                if(state == 2 || state == 3 || state == 4) { state = 5; i++; continue; }
+            }
+            break;
+        }
+        text : string = new string(d, start, i);
+        // an exponent without digits, or a lone sign, is not a number; parseFloat reads what it can
+        value : decimal = parse_float(text);
+        if(value != value) {
+            return false;
+        }
+        result[0] = i - 1;
+        result[1] = value;
+        return true;
+    }
+
+    /** JavaScript's parseFloat: the longest number at the start of the text, NaN when there is none */
+    private static def parse_float(text: string) : decimal {
+        d : _int8[] = text.data!!;
+        end : _int64 = sizeof(d);
+        while(end > 0) {
+            candidate : string = new string(d, 0, end);
+            if(io_strings.is_number(candidate)) {
+                return io_strings.parse_number(candidate);
+            }
+            end--;
+        }
+        return 0.0 / 0.0;
+    }
+
+    /** the commands of `path` */
+    static def parse(path: string) : list<svg_command> {
+        data := new list<svg_command>();
+        d : _int8[] = path.data!!;
+        command : _int64 = 0;
+        args := new list<decimal>();
+        args_count : _int64 = 0;
+        can_have_comma : bool = false;
+        had_comma : bool = false;
+        number := new decimal[2];
+        i : _int64 = 0;
+        while(i < sizeof(d)) {
+            c : _int64 = d[i];
+            if(is_space(c)) {
+                i++;
+                continue;
+            }
+            if(can_have_comma && c == ',') {
+                if(had_comma) {
+                    break;
+                }
+                had_comma = true;
+                i++;
+                continue;
+            }
+            if(is_command(c)) {
+                if(had_comma) {
+                    return data;
+                }
+                if(command == 0) {
+                    if(c != 'M' && c != 'm') {
+                        return data;
+                    }
+                } else if(args.size() != 0) {
+                    return data;
+                }
+                command = c;
+                args = new list<decimal>();
+                args_count = parameter_count(command);
+                can_have_comma = false;
+                if(args_count == 0) {
+                    data.add(new svg_command(command));
+                }
+                i++;
+                continue;
+            }
+            if(command == 0) {
+                return data;
+            }
+            new_cursor : _int64 = i;
+            found : bool = false;
+            value : decimal = 0;
+            if(command == 'A' || command == 'a') {
+                position : _int64 = args.size();
+                if(position == 0 || position == 1) {
+                    if(c != '+' && c != '-') {
+                        if(read_number(d, i, number)) { found = true; new_cursor = number[0]; value = number[1]; }
+                    }
+                }
+                if(position == 2 || position == 5 || position == 6) {
+                    if(read_number(d, i, number)) { found = true; new_cursor = number[0]; value = number[1]; }
+                }
+                if(position == 3 || position == 4) {
+                    if(c == '0') { found = true; value = 0; }
+                    if(c == '1') { found = true; value = 1; }
+                }
+            } else {
+                if(read_number(d, i, number)) { found = true; new_cursor = number[0]; value = number[1]; }
+            }
+            if(!found) {
+                return data;
+            }
+            args.add(value);
+            can_have_comma = true;
+            had_comma = false;
+            i = new_cursor + 1;
+            if(args.size() == args_count) {
+                made := new svg_command(command);
+                made.args = args;
+                data.add(made);
+                if(command == 'M') { command = 'L'; }
+                if(command == 'm') { command = 'l'; }
+                args = new list<decimal>();
+            }
+        }
+        return data;
+    }
+
+    private def run(c: svg_command) {
+        a := c.args;
+        letter : _int64 = c.letter;
+        if(letter == 'M') {
+            cx = a.at(0); cy = a.at(1); has_control = false; sx = cx; sy = cy;
+            canvas.move_to(cx, cy);
+        } else if(letter == 'm') {
+            cx = cx + a.at(0); cy = cy + a.at(1); has_control = false; sx = cx; sy = cy;
+            canvas.move_to(cx, cy);
+        } else if(letter == 'C') {
+            cx = a.at(4); cy = a.at(5); px = a.at(2); py = a.at(3); has_control = true;
+            canvas.bezier_curve_to(a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), a.at(5));
+        } else if(letter == 'c') {
+            canvas.bezier_curve_to(a.at(0) + cx, a.at(1) + cy, a.at(2) + cx, a.at(3) + cy, a.at(4) + cx, a.at(5) + cy);
+            px = cx + a.at(2); py = cy + a.at(3); has_control = true;
+            cx = cx + a.at(4); cy = cy + a.at(5);
+        } else if(letter == 'S') {
+            if(prev != 'C' && prev != 'S') { px = cx; py = cy; }
+            canvas.bezier_curve_to(cx - (px - cx), cy - (py - cy), a.at(0), a.at(1), a.at(2), a.at(3));
+            px = a.at(0); py = a.at(1); has_control = true; cx = a.at(2); cy = a.at(3);
+        } else if(letter == 's') {
+            if(prev != 'C' && prev != 'S') { px = cx; py = cy; }
+            canvas.bezier_curve_to(cx - (px - cx), cy - (py - cy), cx + a.at(0), cy + a.at(1), cx + a.at(2), cy + a.at(3));
+            px = cx + a.at(0); py = cy + a.at(1); has_control = true; cx = cx + a.at(2); cy = cy + a.at(3);
+        } else if(letter == 'Q') {
+            quadratic(a.at(0), a.at(1), a.at(2), a.at(3));
+        } else if(letter == 'q') {
+            quadratic(a.at(0) + cx, a.at(1) + cy, a.at(2) + cx, a.at(3) + cy);
+        } else if(letter == 'T') {
+            smooth_quadratic(a.at(0), a.at(1));
+        } else if(letter == 't') {
+            smooth_quadratic(cx + a.at(0), cy + a.at(1));
+        } else if(letter == 'A') {
+            solve_arc(cx, cy, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), a.at(5), a.at(6));
+            cx = a.at(5); cy = a.at(6);
+        } else if(letter == 'a') {
+            ex : decimal = a.at(5) + cx;
+            ey : decimal = a.at(6) + cy;
+            solve_arc(cx, cy, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), ex, ey);
+            cx = ex; cy = ey;
+        } else if(letter == 'L') {
+            cx = a.at(0); cy = a.at(1); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'l') {
+            cx = cx + a.at(0); cy = cy + a.at(1); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'H') {
+            cx = a.at(0); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'h') {
+            cx = cx + a.at(0); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'V') {
+            cy = a.at(0); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'v') {
+            cy = cy + a.at(0); has_control = false;
+            canvas.line_to(cx, cy);
+        } else if(letter == 'Z' || letter == 'z') {
+            canvas.close_path();
+            cx = sx; cy = sy;
+        }
+        prev = upper(letter);
+    }
+
+    private static def upper(c: _int64) : _int64 {
+        if(c >= 'a' && c <= 'z') {
+            return c - 32;
+        }
+        return c;
+    }
+
+    private def quadratic(x1: decimal, y1: decimal, x: decimal, y: decimal) {
+        canvas.bezier_curve_to(cx + (2.0 / 3) * (x1 - cx), cy + (2.0 / 3) * (y1 - cy), x + (2.0 / 3) * (x1 - x), y + (2.0 / 3) * (y1 - y), x, y);
+        px = x1; py = y1; has_control = true; cx = x; cy = y;
+    }
+
+    private def smooth_quadratic(x: decimal, y: decimal) {
+        if(prev != 'Q' && prev != 'T') {
+            px = cx; py = cy;
+        } else {
+            px = cx - (px - cx);
+            py = cy - (py - cy);
+        }
+        quadratic(px, py, x, y);
+    }
+
+    private def solve_arc(x: decimal, y: decimal, rx: decimal, ry: decimal, rot: decimal, large: decimal, sweep: decimal, ex: decimal, ey: decimal) {
+        if(x == ex && y == ey) {
+            return;
+        }
+        if(rx == 0 || ry == 0) {
+            canvas.line_to(ex, ey);
+            return;
+        }
+        segments : decimal[] = arc_to_segments(ex, ey, rx, ry, large, sweep, rot, x, y);
+        for(i : _int64 = 0; i + 8 <= sizeof(segments); i += 8) {
+            one := new decimal[8];
+            for(k : _int64 = 0; k < 8; k++) {
+                one[k] = segments[i + k];
+            }
+            b : decimal[] = segment_to_bezier(one);
+            canvas.bezier_curve_to(b[0], b[1], b[2], b[3], b[4], b[5]);
+        }
+    }
+
+    /** from Inkscape's svgtopdf: the arc as segments of at most a quarter turn, eight numbers each: xc, yc, th0, th1, rx, ry, sin, cos */
+    private static def arc_to_segments(x: decimal, y: decimal, rx: decimal, ry: decimal, large: decimal, sweep: decimal, rotate_x: decimal, ox: decimal, oy: decimal) : decimal[] {
+        th : decimal = rotate_x * (PI / 180);
+        sin_th : decimal = sin(th);
+        cos_th : decimal = cos(th);
+        rx = abs(rx);
+        ry = abs(ry);
+        x1p : decimal = cos_th * (ox - x) * 0.5 + sin_th * (oy - y) * 0.5;
+        y1p : decimal = cos_th * (oy - y) * 0.5 - sin_th * (ox - x) * 0.5;
+        pl : decimal = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        if(pl > 1) {
+            pl = sqrt(pl);
+            rx = rx * pl;
+            ry = ry * pl;
+        }
+        a00 : decimal = cos_th / rx;
+        a01 : decimal = sin_th / rx;
+        a10 : decimal = (0 - sin_th) / ry;
+        a11 : decimal = cos_th / ry;
+        x0 : decimal = a00 * ox + a01 * oy;
+        y0 : decimal = a10 * ox + a11 * oy;
+        x1 : decimal = a00 * x + a01 * y;
+        y1 : decimal = a10 * x + a11 * y;
+        dd : decimal = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+        sfactor_sq : decimal = 1 / dd - 0.25;
+        if(sfactor_sq < 0) {
+            sfactor_sq = 0;
+        }
+        sfactor : decimal = sqrt(sfactor_sq);
+        if(sweep == large) {
+            sfactor = 0 - sfactor;
+        }
+        xc : decimal = 0.5 * (x0 + x1) - sfactor * (y1 - y0);
+        yc : decimal = 0.5 * (y0 + y1) + sfactor * (x1 - x0);
+        th0 : decimal = atan2(y0 - yc, x0 - xc);
+        th1 : decimal = atan2(y1 - yc, x1 - xc);
+        th_arc : decimal = th1 - th0;
+        if(th_arc < 0 && sweep == 1) {
+            th_arc = th_arc + 2 * PI;
+        } else if(th_arc > 0 && sweep == 0) {
+            th_arc = th_arc - 2 * PI;
+        }
+        count : decimal = ceil(abs(th_arc / (PI * 0.5 + 0.001)));
+        result := new decimal[count * 8];
+        for(i : decimal = 0; i < count; i++) {
+            th2 : decimal = th0 + (i * th_arc) / count;
+            th3 : decimal = th0 + ((i + 1) * th_arc) / count;
+            at : _int64 = i * 8;
+            result[at] = xc; result[at + 1] = yc; result[at + 2] = th2; result[at + 3] = th3;
+            result[at + 4] = rx; result[at + 5] = ry; result[at + 6] = sin_th; result[at + 7] = cos_th;
+        }
+        return result;
+    }
+
+    private static def segment_to_bezier(s: decimal[]) : decimal[] {
+        cx : decimal = s[0]; cy : decimal = s[1]; th0 : decimal = s[2]; th1 : decimal = s[3];
+        rx : decimal = s[4]; ry : decimal = s[5]; sin_th : decimal = s[6]; cos_th : decimal = s[7];
+        a00 : decimal = cos_th * rx;
+        a01 : decimal = (0 - sin_th) * ry;
+        a10 : decimal = sin_th * rx;
+        a11 : decimal = cos_th * ry;
+        th_half : decimal = 0.5 * (th1 - th0);
+        t : decimal = ((8.0 / 3) * sin(th_half * 0.5) * sin(th_half * 0.5)) / sin(th_half);
+        x1 : decimal = cx + cos(th0) - t * sin(th0);
+        y1 : decimal = cy + sin(th0) + t * cos(th0);
+        x3 : decimal = cx + cos(th1);
+        y3 : decimal = cy + sin(th1);
+        x2 : decimal = x3 + t * sin(th1);
+        y2 : decimal = y3 - t * cos(th1);
+        return new decimal[] {
+            a00 * x1 + a01 * y1, a10 * x1 + a11 * y1,
+            a00 * x2 + a01 * y2, a10 * x2 + a11 * y2,
+            a00 * x3 + a01 * y3, a10 * x3 + a11 * y3
+        };
+    }
+}

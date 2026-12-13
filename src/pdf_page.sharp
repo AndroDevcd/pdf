@@ -1,0 +1,257 @@
+mod pdf;
+
+import ( std.io, std.math )
+
+/**
+ * A paper size in points (1/72 inch): the ISO A, B and C series, the RA and SRA sheets, and the
+ * North American sizes, as pdfkit's PAGE_SIZES has them. Portrait: width is the shorter side.
+ *
+ *     paper.a4                      // 595.28 x 841.89
+ *     paper.letter                  // 612 x 792
+ *     paper.of_name("A4")           // by name, any case; null for an unknown name
+ *     paper.of_size(400, 300)       // a size of your own
+ *     paper.a4.landscape()          // the sides swapped
+ */
+class paper {
+    width : decimal;
+    height : decimal;
+    /** the name pdfkit knows it by (empty for a size of your own) */
+    name : string = "";
+
+    paper(width: decimal, height: decimal, name: string) {
+        self->width = width;
+        self->height = height;
+        self->name = name;
+    }
+
+    static const a0 : paper = new paper(2383.94, 3370.39, "A0");
+    static const a1 : paper = new paper(1683.78, 2383.94, "A1");
+    static const a2 : paper = new paper(1190.55, 1683.78, "A2");
+    static const a3 : paper = new paper(841.89, 1190.55, "A3");
+    static const a4 : paper = new paper(595.28, 841.89, "A4");
+    static const a5 : paper = new paper(419.53, 595.28, "A5");
+    static const a6 : paper = new paper(297.64, 419.53, "A6");
+    static const a7 : paper = new paper(209.76, 297.64, "A7");
+    static const a8 : paper = new paper(147.4, 209.76, "A8");
+    static const a9 : paper = new paper(104.88, 147.4, "A9");
+    static const a10 : paper = new paper(73.7, 104.88, "A10");
+    static const b0 : paper = new paper(2834.65, 4008.19, "B0");
+    static const b1 : paper = new paper(2004.09, 2834.65, "B1");
+    static const b2 : paper = new paper(1417.32, 2004.09, "B2");
+    static const b3 : paper = new paper(1000.63, 1417.32, "B3");
+    static const b4 : paper = new paper(708.66, 1000.63, "B4");
+    static const b5 : paper = new paper(498.9, 708.66, "B5");
+    static const b6 : paper = new paper(354.33, 498.9, "B6");
+    static const b7 : paper = new paper(249.45, 354.33, "B7");
+    static const b8 : paper = new paper(175.75, 249.45, "B8");
+    static const b9 : paper = new paper(124.72, 175.75, "B9");
+    static const b10 : paper = new paper(87.87, 124.72, "B10");
+    static const c0 : paper = new paper(2599.37, 3676.54, "C0");
+    static const c1 : paper = new paper(1836.85, 2599.37, "C1");
+    static const c2 : paper = new paper(1298.27, 1836.85, "C2");
+    static const c3 : paper = new paper(918.43, 1298.27, "C3");
+    static const c4 : paper = new paper(649.13, 918.43, "C4");
+    static const c5 : paper = new paper(459.21, 649.13, "C5");
+    static const c6 : paper = new paper(323.15, 459.21, "C6");
+    static const c7 : paper = new paper(229.61, 323.15, "C7");
+    static const c8 : paper = new paper(161.57, 229.61, "C8");
+    static const c9 : paper = new paper(113.39, 161.57, "C9");
+    static const c10 : paper = new paper(79.37, 113.39, "C10");
+    static const ra0 : paper = new paper(2437.8, 3458.27, "RA0");
+    static const ra1 : paper = new paper(1729.13, 2437.8, "RA1");
+    static const ra2 : paper = new paper(1218.9, 1729.13, "RA2");
+    static const ra3 : paper = new paper(864.57, 1218.9, "RA3");
+    static const ra4 : paper = new paper(609.45, 864.57, "RA4");
+    static const sra0 : paper = new paper(2551.18, 3628.35, "SRA0");
+    static const sra1 : paper = new paper(1814.17, 2551.18, "SRA1");
+    static const sra2 : paper = new paper(1275.59, 1814.17, "SRA2");
+    static const sra3 : paper = new paper(907.09, 1275.59, "SRA3");
+    static const sra4 : paper = new paper(637.8, 907.09, "SRA4");
+    static const executive : paper = new paper(521.86, 756.0, "EXECUTIVE");
+    static const folio : paper = new paper(612.0, 936.0, "FOLIO");
+    static const legal : paper = new paper(612.0, 1008.0, "LEGAL");
+    static const letter : paper = new paper(612.0, 792.0, "LETTER");
+    static const tabloid : paper = new paper(792.0, 1224.0, "TABLOID");
+    static const four_a0 : paper = new paper(4767.87, 6740.79, "4A0");
+    static const two_a0 : paper = new paper(3370.39, 4767.87, "2A0");
+
+    /** every named size */
+    static def all() : paper[] {
+        return new paper[] { four_a0, two_a0, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10,
+            c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, ra0, ra1, ra2, ra3, ra4, sra0, sra1, sra2, sra3, sra4, executive, folio, legal, letter, tabloid };
+    }
+
+    /** the size of a name such as "A4" or "letter" (any case), or null */
+    static def of_name(name: string) : paper? {
+        wanted : string = io_strings.to_upper(name);
+        sizes := all();
+        for(i : _int64 = 0; i < sizeof(sizes); i++) {
+            if(sizes[i].name == wanted) {
+                return sizes[i];
+            }
+        }
+        return null;
+    }
+
+    /** a size of your own, in points */
+    static def of_size(width: decimal, height: decimal) : paper {
+        return new paper(width, height, "");
+    }
+
+    /** the same sheet turned: width and height swapped */
+    def landscape() : paper {
+        return new paper(height, width, name);
+    }
+}
+
+/** the room kept free at the four sides of a page, in points */
+class page_margins {
+    top : decimal = 72;
+    right : decimal = 72;
+    bottom : decimal = 72;
+    left : decimal = 72;
+
+    page_margins() {
+    }
+
+    page_margins(top: decimal, right: decimal, bottom: decimal, left: decimal) {
+        self->top = top;
+        self->right = right;
+        self->bottom = bottom;
+        self->left = left;
+    }
+
+    /** the same margin on every side */
+    static def all(size: decimal) : page_margins {
+        return new page_margins(size, size, size, size);
+    }
+
+    def copy() : page_margins {
+        return new page_margins(top, right, bottom, left);
+    }
+}
+
+/**
+ * What a page is made with: its size, whether it is turned, its margins, the font and size the text on
+ * it starts with. A page continued on a new page (text that runs over) takes the same options.
+ */
+class page_options {
+    size : paper = paper.letter;
+    landscape : bool = false;
+    margins : page_margins = new page_margins();
+    /** the font set when the page starts, or null to keep the document's */
+    font : standard_font? = null;
+    /** the font size set when the page starts, or 0 to keep the document's */
+    font_size : decimal = 0;
+    /** the page's UserUnit (1 = a point) */
+    user_unit : decimal = 1;
+
+    def copy() : page_options {
+        made := new page_options();
+        made.size = size;
+        made.landscape = landscape;
+        made.margins = margins.copy();
+        made.font = font;
+        made.font_size = font_size;
+        made.user_unit = user_unit;
+        return made;
+    }
+}
+
+/**
+ * One page of a document: its size, margins, and the three objects a page is in a PDF - the page
+ * dictionary, its resources (fonts, images, graphics states), and its content stream. A port of
+ * pdfkit's PDFPage. Made by pdf_document.add_page().
+ *
+ *     page := document.add_page(options);
+ *     page.width; page.height; page.margins.left
+ *     page.content_width()                 // between the margins
+ *     page.write("0 0 m 10 10 l S")        // a line of the content stream
+ */
+class pdf_page {
+    document : pdf_document;
+    options : page_options;
+    width : decimal;
+    height : decimal;
+    margins : page_margins;
+    /** the content stream */
+    content : pdf_object;
+    /** the resource dictionary object */
+    resources : pdf_object;
+    /** the page dictionary object */
+    dictionary : pdf_object;
+    /** the transformation the page's content stream ends with, kept while another page is drawn on */
+    ctm : decimal[] = new decimal[] { 1, 0, 0, 1, 0, 0 };
+    ctm_stack : list<saved_matrix> = new list<saved_matrix>();
+    /** the page's number in the document, from 0 */
+    index : _int64 = 0;
+
+    pdf_page(document: pdf_document, options: page_options) {
+        self->document = document;
+        self->options = options;
+        if(options.landscape) {
+            width = options.size.height;
+            height = options.size.width;
+        } else {
+            width = options.size.width;
+            height = options.size.height;
+        }
+        content = document.add_object();
+        margins = options.margins.copy();
+        resources = document.add_object(pdf_value.dict().put("ProcSet", pdf_value.names(new string[] { "PDF", "Text", "ImageB", "ImageC", "ImageI" })));
+        dictionary = document.add_object(pdf_value.dict()
+            .put_name("Type", "Page")
+            .put_ref("Parent", document.pages_root)
+            .put("MediaBox", pdf_value.numbers(0, 0, width, height))
+            .put_ref("Contents", content)
+            .put_ref("Resources", resources)
+            .put_number("UserUnit", options.user_unit));
+    }
+
+    /** the font resources, made on first use */
+    def fonts() : pdf_value {
+        return resources.data.dict_member("Font");
+    }
+
+    /** the image resources */
+    def xobjects() : pdf_value {
+        return resources.data.dict_member("XObject");
+    }
+
+    /** the graphics state resources (opacity) */
+    def ext_gstates() : pdf_value {
+        return resources.data.dict_member("ExtGState");
+    }
+
+    /** the page's annotations array, made on first use */
+    def annotations() : pdf_value {
+        return dictionary.data.array_member("Annots");
+    }
+
+    /** the width between the margins */
+    def content_width() : decimal {
+        return width - margins.left - margins.right;
+    }
+
+    /** the height between the margins */
+    def content_height() : decimal {
+        return height - margins.top - margins.bottom;
+    }
+
+    /** the lowest y (from the top) content may reach: the height less the bottom margin */
+    def max_y() : decimal {
+        return height - margins.bottom;
+    }
+
+    /** one line of the content stream */
+    def write(chunk: string) {
+        content.write_line(chunk);
+    }
+
+    /** ends the page's three objects */
+    def end() {
+        dictionary.end();
+        resources.end();
+        content.end();
+    }
+}

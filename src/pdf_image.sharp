@@ -1,0 +1,654 @@
+mod pdf;
+
+import ( std.io, std.math, std.compress )
+
+/** where an image sits inside a fit / cover box, left to right */
+enum image_align {
+    left,
+    center,
+    right
+}
+
+/** where an image sits inside a fit / cover box, top to bottom */
+enum image_valign {
+    top,
+    center,
+    bottom
+}
+
+/**
+ * How an image is placed: its size (one of width, height, scale, fit or cover; the proportions are
+ * kept), its alignment inside a fit box, mirroring, opacity, and a link over it. A port of pdfkit's
+ * image options; every setter returns the options.
+ *
+ *     new image_options().width(120)                    // 120 points wide, as high as the proportions say
+ *     new image_options().fit(200, 100).align(image_align.center).valign(image_valign.bottom)
+ *     new image_options().scale(0.5).opacity(0.8).link("https://example.org")
+ */
+class image_options {
+    width_set : decimal = 0;
+    height_set : decimal = 0;
+    scale_set : decimal = 0;
+    fit_box : decimal[]? = null;
+    scale_down_box : decimal[]? = null;
+    cover_box : decimal[]? = null;
+    align_set : image_align = image_align.left;
+    valign_set : image_valign = image_valign.top;
+    flip_h : bool = false;
+    flip_v : bool = false;
+    opacity_set : decimal = 0 - 1;
+    link_set : string? = null;
+    go_to_set : string? = null;
+    destination_set : string? = null;
+    /** the EXIF orientation of a JPEG is not applied */
+    ignore_orientation : bool = false;
+
+    /** the width in points; the height follows the proportions unless set too */
+    def width(w: decimal) : self { width_set = w; return self; }
+    def height(h: decimal) : self { height_set = h; return self; }
+    /** a factor on the image's own size (its pixels as points) */
+    def scale(factor: decimal) : self { scale_set = factor; return self; }
+    /** as large as fits inside w x h, proportions kept */
+    def fit(w: decimal, h: decimal) : self { fit_box = new decimal[] { w, h }; return self; }
+    /** like fit, but an image that already fits keeps its own size */
+    def scale_down(w: decimal, h: decimal) : self { scale_down_box = new decimal[] { w, h }; return self; }
+    /** as small as covers w x h, proportions kept */
+    def cover(w: decimal, h: decimal) : self { cover_box = new decimal[] { w, h }; return self; }
+    def align(a: image_align) : self { align_set = a; return self; }
+    def valign(v: image_valign) : self { valign_set = v; return self; }
+    /** mirrored left to right */
+    def flip_horizontal() : self { flip_h = true; return self; }
+    /** mirrored top to bottom */
+    def flip_vertical() : self { flip_v = true; return self; }
+    def opacity(o: decimal) : self { opacity_set = o; return self; }
+    /** the image is a link to `url` */
+    def link(url: string) : self { link_set = url; return self; }
+    /** the image is a link to a named destination */
+    def go_to(name: string) : self { go_to_set = name; return self; }
+    /** the image's place becomes the named destination `name` */
+    def destination(name: string) : self { destination_set = name; return self; }
+    def keep_orientation() : self { ignore_orientation = true; return self; }
+}
+
+/**
+ * An image a document embeds: a PNG or a JPEG, read from bytes or a file. A port of pdfkit's PDFImage
+ * with its PNG and JPEG classes.
+ *
+ *     picture := pdf_image.of_file(new file("logo.png"));
+ *     picture.width; picture.height            // in pixels
+ *     picture.format                           // "png" or "jpeg"
+ *     canvas.image(picture, 72, 72, new image_options().width(120));
+ *
+ * A JPEG's compressed data goes into the file as it is (DCTDecode); its SOF header gives the size,
+ * depth and colour space, its EXIF header the orientation, which is applied when it is drawn. A PNG
+ * without an alpha channel keeps its deflated scanlines (FlateDecode with a PNG predictor); one with an
+ * alpha channel, or with transparency in a palette, is decoded and split into the colour data and a
+ * soft mask; an interlaced PNG is decoded and deflated again. Colour key transparency (tRNS of a
+ * grey or RGB image) becomes a Mask array.
+ *
+ * Throws pdf_exception for bytes that are neither format or a damaged file.
+ */
+class pdf_image {
+    /** "png" or "jpeg" */
+    format : string = "";
+    width : _int64 = 0;
+    height : _int64 = 0;
+    /** bits per component */
+    bits : _int64 = 8;
+    /** DeviceGray, DeviceRGB, DeviceCMYK; "" for a PNG with a palette */
+    color_space : string = "DeviceRGB";
+    /** the EXIF orientation of a JPEG (1 - 8); 1 for a PNG */
+    orientation : _int64 = 1;
+    /** the resource name once embedded (`I1`) */
+    label : string = "";
+    /** the image object once embedded */
+    xobject : pdf_object? = null;
+    /** the soft mask object, when the image has one */
+    smask : pdf_object? = null;
+    /** the file's bytes */
+    data : _int8[] = new _int8[0];
+
+    // PNG
+    color_type : _int64 = 0;
+    colors : _int64 = 1;
+    has_alpha : bool = false;
+    interlaced : bool = false;
+    palette : _int8[] = new _int8[0];
+    transparency_indexed : _int8[]? = null;
+    transparency_grey : _int64 = 0 - 1;
+    transparency_rgb : _int8[]? = null;
+    /** the deflated scanlines of a PNG: the IDAT chunks joined */
+    image_data : _int8[] = new _int8[0];
+
+    /** an image from the bytes of a PNG or JPEG file */
+    static def of_bytes(bytes: _int8[]) : pdf_image {
+        if(sizeof(bytes) >= 2 && (bytes[0] & 255) == 0xFF && (bytes[1] & 255) == 0xD8) {
+            return jpeg(bytes);
+        }
+        if(sizeof(bytes) >= 4 && (bytes[0] & 255) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+            return png(bytes);
+        }
+        throw new pdf_exception("Unknown image format.");
+    }
+
+    /** an image read from a file */
+    static def of_file(source: file) : pdf_image {
+        bytes := source.read_bytes();
+        if(bytes == null) {
+            throw new pdf_exception("cannot read the image " + source.to_string());
+        }
+        return of_bytes(bytes!!);
+    }
+
+    private static def u16(d: _int8[], at: _int64) : _int64 {
+        return ((d[at] & 255) << 8) | (d[at + 1] & 255);
+    }
+
+    private static def u32(d: _int8[], at: _int64) : _int64 {
+        return ((d[at] & 255) << 24) | ((d[at + 1] & 255) << 16) | ((d[at + 2] & 255) << 8) | (d[at + 3] & 255);
+    }
+
+    private static def u16_le(d: _int8[], at: _int64) : _int64 {
+        return ((d[at + 1] & 255) << 8) | (d[at] & 255);
+    }
+
+    private static def u32_le(d: _int8[], at: _int64) : _int64 {
+        return ((d[at + 3] & 255) << 24) | ((d[at + 2] & 255) << 16) | ((d[at + 1] & 255) << 8) | (d[at] & 255);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* JPEG                                                                */
+    /* ------------------------------------------------------------------ */
+
+    /** reads the header of a JPEG */
+    static def jpeg(data: _int8[]) : pdf_image {
+        img := new pdf_image();
+        img.format = "jpeg";
+        img.data = data;
+        n : _int64 = sizeof(data);
+        if(n < 4 || u16(data, 0) != 0xFFD8) {
+            throw new pdf_exception("SOI not found in JPEG");
+        }
+        img.orientation = exif_orientation(data);
+        pos : _int64 = 2;
+        marker : _int64 = 0;
+        found : bool = false;
+        while(pos < n) {
+            // some files have null bytes between segments
+            while(pos < n && (data[pos] & 255) != 0xFF) {
+                pos++;
+            }
+            if(pos + 1 >= n) {
+                break;
+            }
+            marker = u16(data, pos);
+            pos += 2;
+            if(is_sof(marker)) {
+                found = true;
+                break;
+            }
+            if(pos + 1 >= n) {
+                break;
+            }
+            pos += u16(data, pos);
+        }
+        if(!found || pos + 7 >= n) {
+            throw new pdf_exception("Invalid JPEG.");
+        }
+        pos += 2;
+        img.bits = data[pos] & 255;
+        pos++;
+        img.height = u16(data, pos);
+        pos += 2;
+        img.width = u16(data, pos);
+        pos += 2;
+        channels : _int64 = data[pos] & 255;
+        if(channels == 1) {
+            img.color_space = "DeviceGray";
+        } else if(channels == 4) {
+            img.color_space = "DeviceCMYK";
+        } else {
+            img.color_space = "DeviceRGB";
+        }
+        img.colors = channels;
+        return img;
+    }
+
+    private static def is_sof(marker: _int64) : bool {
+        return marker >= 0xFFC0 && marker <= 0xFFCF && marker != 0xFFC4 && marker != 0xFFC8 && marker != 0xFFCC;
+    }
+
+    /** the EXIF orientation (1 - 8) of a JPEG, 1 when there is none */
+    static def exif_orientation(data: _int8[]) : _int64 {
+        n : _int64 = sizeof(data);
+        if(n < 20) {
+            return 1;
+        }
+        pos : _int64 = 2;
+        while(pos < n - 4) {
+            while(pos < n && (data[pos] & 255) != 0xFF) {
+                pos++;
+            }
+            if(pos >= n - 4) {
+                return 1;
+            }
+            marker : _int64 = u16(data, pos);
+            pos += 2;
+            if(marker == 0xFFDA) {
+                return 1;
+            }
+            if((marker >= 0xFFD0 && marker <= 0xFFD9) || marker == 0xFF01) {
+                continue;
+            }
+            if(pos + 2 > n) {
+                return 1;
+            }
+            segment_length : _int64 = u16(data, pos);
+            if(marker == 0xFFE1 && pos + 8 <= n) {
+                is_exif : bool = data[pos + 2] == 'E' && data[pos + 3] == 'x' && data[pos + 4] == 'i' && data[pos + 5] == 'f' && data[pos + 6] == 0 && data[pos + 7] == 0;
+                if(is_exif) {
+                    tiff : _int64 = pos + 8;
+                    if(tiff + 8 > n) {
+                        return 1;
+                    }
+                    little : bool = data[tiff] == 'I' && data[tiff + 1] == 'I';
+                    if(!little && !(data[tiff] == 'M' && data[tiff + 1] == 'M')) {
+                        return 1;
+                    }
+                    magic : _int64 = little ? u16_le(data, tiff + 2) : u16(data, tiff + 2);
+                    if(magic != 42) {
+                        return 1;
+                    }
+                    ifd : _int64 = tiff + (little ? u32_le(data, tiff + 4) : u32(data, tiff + 4));
+                    if(ifd + 2 > n) {
+                        return 1;
+                    }
+                    entries : _int64 = little ? u16_le(data, ifd) : u16(data, ifd);
+                    for(i : _int64 = 0; i < entries; i++) {
+                        entry : _int64 = ifd + 2 + i * 12;
+                        if(entry + 12 > n) {
+                            return 1;
+                        }
+                        tag : _int64 = little ? u16_le(data, entry) : u16(data, entry);
+                        if(tag == 0x0112) {
+                            value : _int64 = little ? u16_le(data, entry + 8) : u16(data, entry + 8);
+                            if(value >= 1 && value <= 8) {
+                                return value;
+                            }
+                            return 1;
+                        }
+                    }
+                    return 1;
+                }
+            }
+            pos += segment_length;
+        }
+        return 1;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* PNG                                                                 */
+    /* ------------------------------------------------------------------ */
+
+    /** reads the chunks of a PNG */
+    static def png(data: _int8[]) : pdf_image {
+        img := new pdf_image();
+        img.format = "png";
+        img.data = data;
+        n : _int64 = sizeof(data);
+        pos : _int64 = 8;
+        idat := new char_buffer(4096);
+        while(pos + 8 <= n) {
+            length : _int64 = u32(data, pos);
+            kind : string = new string(data, pos + 4, pos + 8);
+            start : _int64 = pos + 8;
+            if(start + length > n) {
+                throw new pdf_exception("the PNG ends in the middle of a chunk");
+            }
+            if(kind == "IHDR") {
+                img.width = u32(data, start);
+                img.height = u32(data, start + 4);
+                img.bits = data[start + 8] & 255;
+                img.color_type = data[start + 9] & 255;
+                img.interlaced = (data[start + 12] & 255) == 1;
+            } else if(kind == "PLTE") {
+                img.palette = copy(data, start, start + length) ?: new _int8[0];
+            } else if(kind == "IDAT") {
+                idat.append_range(data, start, start + length);
+            } else if(kind == "tRNS") {
+                if(img.color_type == 3) {
+                    alpha := new _int8[256];
+                    for(i : _int64 = 0; i < 256; i++) {
+                        if(i < length) {
+                            alpha[i] = data[start + i];
+                        } else {
+                            alpha[i] = 0 - 1;
+                        }
+                    }
+                    img.transparency_indexed = alpha;
+                } else if(img.color_type == 0) {
+                    if(length > 0) {
+                        img.transparency_grey = data[start] & 255;
+                    }
+                } else if(img.color_type == 2) {
+                    img.transparency_rgb = copy(data, start, start + length) ?: new _int8[0];
+                }
+            } else if(kind == "IEND") {
+                break;
+            }
+            pos = start + length + 4;
+        }
+        if(img.width == 0 || img.height == 0) {
+            throw new pdf_exception("the PNG has no IHDR chunk");
+        }
+        img.image_data = idat.to_array() ?: new _int8[0];
+        ct : _int64 = img.color_type;
+        if(ct == 0 || ct == 4) {
+            img.colors = 1;
+            img.color_space = "DeviceGray";
+        } else if(ct == 2 || ct == 6) {
+            img.colors = 3;
+            img.color_space = "DeviceRGB";
+        } else if(ct == 3) {
+            img.colors = 1;
+            img.color_space = "";
+        } else {
+            throw new pdf_exception("the PNG has a colour type this writer does not know: " + ct);
+        }
+        img.has_alpha = ct == 4 || ct == 6;
+        return img;
+    }
+
+    /** bits per pixel */
+    private def pixel_bits() : _int64 {
+        channels : _int64 = colors;
+        if(has_alpha) {
+            channels++;
+        }
+        return bits * channels;
+    }
+
+    /** the bytes of a scanline of `w` pixels */
+    private def row_bytes(w: _int64) : _int64 {
+        return (w * pixel_bits() + 7) / 8;
+    }
+
+    /** the scanlines of the whole image, unfiltered and (for an interlaced file) put in their places, at the file's bit depth */
+    def decode_pixels() : _int8[] {
+        raw : _int8[] = zlib.decompress(image_data);
+        bpp : _int64 = max(1, pixel_bits() / 8);
+        stride : _int64 = row_bytes(width);
+        out := new _int8[stride * height];
+        if(!interlaced) {
+            unfilter(raw, 0, width, height, bpp, out, stride, 0, 1, 0, 1);
+            return out;
+        }
+        // Adam7: seven passes, each a smaller image of every nth pixel
+        starts_x := new _int64[] { 0, 4, 0, 2, 0, 1, 0 };
+        starts_y := new _int64[] { 0, 0, 4, 0, 2, 0, 1 };
+        steps_x := new _int64[] { 8, 8, 4, 4, 2, 2, 1 };
+        steps_y := new _int64[] { 8, 8, 8, 4, 4, 2, 2 };
+        at : _int64 = 0;
+        for(p : _int64 = 0; p < 7; p++) {
+            pw : _int64 = (width - starts_x[p] + steps_x[p] - 1) / steps_x[p];
+            ph : _int64 = (height - starts_y[p] + steps_y[p] - 1) / steps_y[p];
+            if(pw <= 0 || ph <= 0) {
+                continue;
+            }
+            at = unfilter(raw, at, pw, ph, bpp, out, stride, starts_x[p], steps_x[p], starts_y[p], steps_y[p]);
+        }
+        return out;
+    }
+
+    /**
+     * Unfilters `rows` scanlines of `w` pixels starting at raw[at]; the pixels go into `out` at the
+     * columns `x0 + k * dx` of the rows `y0 + r * dy`. Returns where the next pass starts.
+     */
+    private def unfilter(raw: _int8[], at: _int64, w: _int64, rows: _int64, bpp: _int64, out: _int8[], stride: _int64,
+                         x0: _int64, dx: _int64, y0: _int64, dy: _int64) : _int64 {
+        length : _int64 = row_bytes(w);
+        previous := new _int8[length];
+        current := new _int8[length];
+        pbits : _int64 = pixel_bits();
+        for(r : _int64 = 0; r < rows; r++) {
+            if(at >= sizeof(raw)) {
+                throw new pdf_exception("the PNG's image data ends before its last scanline");
+            }
+            filter : _int64 = raw[at] & 255;
+            at++;
+            for(i : _int64 = 0; i < length; i++) {
+                x : _int64 = 0;
+                if(at + i < sizeof(raw)) {
+                    x = raw[at + i] & 255;
+                }
+                a : _int64 = 0;
+                if(i >= bpp) {
+                    a = current[i - bpp] & 255;
+                }
+                b : _int64 = previous[i] & 255;
+                c : _int64 = 0;
+                if(i >= bpp) {
+                    c = previous[i - bpp] & 255;
+                }
+                value : _int64 = x;
+                if(filter == 1) {
+                    value = x + a;
+                } else if(filter == 2) {
+                    value = x + b;
+                } else if(filter == 3) {
+                    value = x + (a + b) / 2;
+                } else if(filter == 4) {
+                    pp : _int64 = a + b - c;
+                    pa : _int64 = abs(pp - a);
+                    pb : _int64 = abs(pp - b);
+                    pc : _int64 = abs(pp - c);
+                    if(pa <= pb && pa <= pc) {
+                        value = x + a;
+                    } else if(pb <= pc) {
+                        value = x + b;
+                    } else {
+                        value = x + c;
+                    }
+                }
+                current[i] = value & 255;
+            }
+            at += length;
+            row : _int64 = y0 + r * dy;
+            if(dx == 1 && x0 == 0) {
+                memcopy(current, out, row * stride, 0, length);
+            } else if(pbits >= 8) {
+                pixel_bytes : _int64 = pbits / 8;
+                for(k : _int64 = 0; k < w; k++) {
+                    target : _int64 = row * stride + (x0 + k * dx) * pixel_bytes;
+                    for(q : _int64 = 0; q < pixel_bytes; q++) {
+                        out[target + q] = current[k * pixel_bytes + q];
+                    }
+                }
+            } else {
+                for(k : _int64 = 0; k < w; k++) {
+                    value : _int64 = bits_at(current, k * pbits, pbits);
+                    put_bits(out, row * stride * 8 + (x0 + k * dx) * pbits, pbits, value);
+                }
+            }
+            swap : _int8[] = previous;
+            previous = current;
+            current = swap;
+        }
+        return at;
+    }
+
+    private static def bits_at(d: _int8[], bit: _int64, count: _int64) : _int64 {
+        value : _int64 = 0;
+        for(i : _int64 = 0; i < count; i++) {
+            b : _int64 = bit + i;
+            value = (value << 1) | ((d[b / 8] >> (7 - b % 8)) & 1);
+        }
+        return value;
+    }
+
+    private static def put_bits(d: _int8[], bit: _int64, count: _int64, value: _int64) {
+        for(i : _int64 = 0; i < count; i++) {
+            b : _int64 = bit + i;
+            v : _int64 = (value >> (count - 1 - i)) & 1;
+            byte : _int64 = d[b / 8] & 255;
+            mask : _int64 = 1 << (7 - b % 8);
+            if(v == 1) {
+                byte = byte | mask;
+            } else {
+                byte = byte & (255 - mask);
+            }
+            d[b / 8] = byte;
+        }
+    }
+
+    /** the palette index of every pixel, one byte each, from decoded scanlines */
+    private def indexes(pixels: _int8[]) : _int8[] {
+        out := new _int8[width * height];
+        stride : _int64 = row_bytes(width);
+        for(y : _int64 = 0; y < height; y++) {
+            for(x : _int64 = 0; x < width; x++) {
+                if(bits == 8) {
+                    out[y * width + x] = pixels[y * stride + x];
+                } else {
+                    out[y * width + x] = bits_at(pixels, y * stride * 8 + x * bits, bits);
+                }
+            }
+        }
+        return out;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* embedding                                                           */
+    /* ------------------------------------------------------------------ */
+
+    /** writes the image's objects into `document` (once) */
+    def embed(document: pdf_document) {
+        if(xobject != null) {
+            return;
+        }
+        document.image_count++;
+        label = "I" + document.image_count;
+        if(format == "jpeg") {
+            embed_jpeg(document);
+        } else {
+            embed_png(document);
+        }
+    }
+
+    private def embed_jpeg(document: pdf_document) {
+        obj := document.add_object(pdf_value.dict()
+            .put_name("Type", "XObject")
+            .put_name("Subtype", "Image")
+            .put_number("BitsPerComponent", bits)
+            .put_number("Width", width)
+            .put_number("Height", height)
+            .put_name("ColorSpace", color_space)
+            .put_name("Filter", "DCTDecode"));
+        if(color_space == "DeviceCMYK") {
+            // Adobe writes inverted CMYK: swapping the decode range turns it back
+            obj.data.put("Decode", pdf_value.numbers(new decimal[] { 1, 0, 1, 0, 1, 0, 1, 0 }));
+        }
+        obj.end_with(data);
+        xobject = obj;
+    }
+
+    private def embed_png(document: pdf_document) {
+        data_bits : _int64 = bits;
+        if(has_alpha) {
+            data_bits = 8;
+        }
+        obj := document.add_object(pdf_value.dict()
+            .put_name("Type", "XObject")
+            .put_name("Subtype", "Image")
+            .put_number("BitsPerComponent", data_bits)
+            .put_number("Width", width)
+            .put_number("Height", height)
+            .put_name("Filter", "FlateDecode"));
+        xobject = obj;
+        if(!has_alpha) {
+            predictor : _int64 = 15;
+            if(interlaced) {
+                predictor = 1;
+            }
+            params := document.add_object(pdf_value.dict()
+                .put_number("Predictor", predictor)
+                .put_number("Colors", colors)
+                .put_number("BitsPerComponent", bits)
+                .put_number("Columns", width));
+            obj.data.put_ref("DecodeParms", params);
+            params.end();
+        }
+        if(sizeof(palette) == 0) {
+            obj.data.put_name("ColorSpace", color_space);
+        } else {
+            palette_object := document.add_object();
+            palette_object.end_with(palette);
+            obj.data.put("ColorSpace", pdf_value.array().add_name("Indexed").add_name("DeviceRGB")
+                .add_number(sizeof(palette) / 3 - 1).add_ref(palette_object));
+        }
+        image_bytes : _int8[] = image_data;
+        alpha : _int8[]? = null;
+        if(transparency_grey >= 0) {
+            obj.data.put("Mask", pdf_value.numbers(transparency_grey, transparency_grey));
+        } else if(transparency_rgb != null) {
+            mask := pdf_value.array();
+            rgb : _int8[] = transparency_rgb!!;
+            for(i : _int64 = 0; i < sizeof(rgb); i++) {
+                mask.add_number(rgb[i] & 255);
+                mask.add_number(rgb[i] & 255);
+            }
+            obj.data.put("Mask", mask);
+        } else if(transparency_indexed != null) {
+            pixels : _int8[] = decode_pixels();
+            idx : _int8[] = indexes(pixels);
+            table : _int8[] = transparency_indexed!!;
+            made := new _int8[width * height];
+            for(i : _int64 = 0; i < sizeof(made); i++) {
+                made[i] = table[idx[i] & 255];
+            }
+            alpha = made;
+            if(interlaced) {
+                image_bytes = zlib.compress(pixels);
+            }
+        } else if(has_alpha) {
+            pixels : _int8[] = decode_pixels();
+            count : _int64 = width * height;
+            color_bytes := new _int8[count * colors];
+            alpha_bytes := new _int8[count];
+            skip : _int64 = 0;
+            if(bits == 16) {
+                skip = 1;
+            }
+            i : _int64 = 0;
+            p : _int64 = 0;
+            a : _int64 = 0;
+            while(i < sizeof(pixels) && a < count) {
+                for(c : _int64 = 0; c < colors; c++) {
+                    color_bytes[p++] = pixels[i++];
+                    i += skip;
+                }
+                alpha_bytes[a++] = pixels[i++];
+                i += skip;
+            }
+            image_bytes = zlib.compress(color_bytes);
+            alpha = alpha_bytes;
+        } else if(interlaced) {
+            image_bytes = zlib.compress(decode_pixels());
+        }
+        if(alpha != null) {
+            mask_object := document.add_object(pdf_value.dict()
+                .put_name("Type", "XObject")
+                .put_name("Subtype", "Image")
+                .put_number("Height", height)
+                .put_number("Width", width)
+                .put_number("BitsPerComponent", 8)
+                .put_name("Filter", "FlateDecode")
+                .put_name("ColorSpace", "DeviceGray")
+                .put("Decode", pdf_value.numbers(0, 1)));
+            mask_object.end_with(zlib.compress(alpha!!));
+            obj.data.put_ref("SMask", mask_object);
+            smask = mask_object;
+        }
+        obj.end_with(image_bytes);
+    }
+}

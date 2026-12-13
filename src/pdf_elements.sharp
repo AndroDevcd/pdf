@@ -1,0 +1,764 @@
+mod pdf;
+
+import ( std.io, std.math, std.time )
+
+/**
+ * The words written inside `pdf.document { }` and `page { }`: the functions of this file are the
+ * vocabulary of a document. Each one makes an element and hands it to the open page or document; the
+ * calls chained after it set the element up, and the page draws its elements in order when its block
+ * ends.
+ *
+ *     pdf.document {
+ *         title("Invoice 42"); author("Sharp")
+ *         page {
+ *             text("Invoice 42").at(72, 720).font(helvetica_bold, 18)
+ *             text(body).at(72, 680).width(468).align(justify).font(times, 11)
+ *             line(72, 660, 540, 660).width(0.5).stroke(grey)
+ *             rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0))
+ *             image(new file("logo.png")).at(400, 700).width(120)
+ *             link("https://example.org").at(72, 100).width(200).height(14)
+ *         }
+ *         page(a4).margins(50) { text("Second page") }
+ *     }.save(new file("invoice.pdf"));
+ *
+ * Coordinates are PDF's: points, the origin at the bottom left of the page. `from_top()` on the
+ * document switches to pdfkit's: y measured down from the top. A text or image without `at(...)`
+ * flows: it starts where the one before ended, inside the margins, and runs on to a new page when
+ * the page is full.
+ */
+
+/* ------------------------------------------------------------------ the words of a document */
+
+/** the document's title */
+def title(text: string) : pdf_document { return pdf_document.open_document().set_title(text); }
+def author(text: string) : pdf_document { return pdf_document.open_document().set_author(text); }
+def subject(text: string) : pdf_document { return pdf_document.open_document().set_subject(text); }
+def keywords(text: string) : pdf_document { return pdf_document.open_document().set_keywords(text); }
+/** the program the document is made by (the Creator entry) */
+def creator(text: string) : pdf_document { return pdf_document.open_document().set_creator(text); }
+/** the CreationDate (now unless set) */
+def created(moment: offset_date_time) : pdf_document { return pdf_document.open_document().set_created(moment); }
+/** content streams deflated (true unless said otherwise) */
+def compress(enabled: bool) : pdf_document {
+    doc := pdf_document.open_document();
+    doc.compress = enabled;
+    return doc;
+}
+/** y measured from the top of the page downward, as pdfkit does, instead of from the bottom */
+def from_top() : pdf_document {
+    doc := pdf_document.open_document();
+    doc.from_top = true;
+    return doc;
+}
+/** the font text starts in (Helvetica 12 unless set) */
+def default_font(which: standard_font, size: decimal) : pdf_document {
+    doc := pdf_document.open_document();
+    doc.canvas.font(which, size);
+    return doc;
+}
+/** room under every line of text, from now on */
+def line_gap(points: decimal) : pdf_document {
+    doc := pdf_document.open_document();
+    doc.canvas.set_line_gap(points);
+    return doc;
+}
+
+/* ------------------------------------------------------------------ pages */
+
+/** a page with the document's default size and margins; its content is the block */
+def page(block: ()()) : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document()).content(block);
+}
+
+/** a page of `size` whose content is the block */
+def page(size: paper, block: ()()) : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document()).size(size).content(block);
+}
+
+/** a page of `size` to set up further: `page(a4).landscape().margins(50) { ... }` */
+def page(size: paper) : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document()).size(size);
+}
+
+/** a page of a size of your own, in points */
+def page(width: decimal, height: decimal) : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document()).size(paper.of_size(width, height));
+}
+
+/** a page of a size of your own whose content is the block */
+def page(width: decimal, height: decimal, block: ()()) : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document()).size(paper.of_size(width, height)).content(block);
+}
+
+/** an empty page with the default size */
+def page() : pdf_page_builder {
+    return new pdf_page_builder(pdf_document.open_document());
+}
+
+/* ------------------------------------------------------------------ the words of a page */
+
+/** text: at the flow position unless `at(x, y)` says where; wrapped inside the margins unless `width` or `no_wrap()` */
+def text(content: string) : text_element {
+    made := new text_element(content);
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a straight line from (x1, y1) to (x2, y2); stroked in black unless `stroke(colour)` says otherwise */
+def line(x1: decimal, y1: decimal, x2: decimal, y2: decimal) : shape_element {
+    made := new shape_element(shape_element.kind_line, new decimal[] { x1, y1, x2, y2 });
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a rectangle with its corner at (x, y) */
+def rect(x: decimal, y: decimal, width: decimal, height: decimal) : shape_element {
+    made := new shape_element(shape_element.kind_rect, new decimal[] { x, y, width, height });
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a rectangle with rounded corners */
+def rounded_rect(x: decimal, y: decimal, width: decimal, height: decimal, radius: decimal) : shape_element {
+    made := new shape_element(shape_element.kind_rounded_rect, new decimal[] { x, y, width, height, radius });
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a circle around (x, y) */
+def circle(x: decimal, y: decimal, radius: decimal) : shape_element {
+    made := new shape_element(shape_element.kind_circle, new decimal[] { x, y, radius });
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** an ellipse around (x, y) with the radii rx and ry */
+def ellipse(x: decimal, y: decimal, rx: decimal, ry: decimal) : shape_element {
+    made := new shape_element(shape_element.kind_ellipse, new decimal[] { x, y, rx, ry });
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a closed polygon through the points x, y, x, y, ... */
+def polygon(points: decimal[]) : shape_element {
+    made := new shape_element(shape_element.kind_polygon, points);
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** an SVG path (`M 10 10 L 100 10 Q 150 60 100 110 Z`), in the page's coordinates */
+def path(svg: string) : shape_element {
+    made := new shape_element(shape_element.kind_path, new decimal[0]);
+    made.svg = svg;
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** an image read from a file (PNG or JPEG); a file used twice is embedded once */
+def image(source: file) : image_element {
+    made := new image_element(pdf_page_builder.open_page().document.image_of_file(source));
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** an image from the bytes of a PNG or JPEG */
+def image(bytes: _int8[]) : image_element {
+    made := new image_element(pdf_image.of_bytes(bytes));
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** an image read earlier */
+def image(source: pdf_image) : image_element {
+    made := new image_element(source);
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a link to `url` over a rectangle: `link(url).at(x, y).width(w).height(h)` */
+def link(url: string) : link_element {
+    made := new link_element();
+    made.url = url;
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a link to page `index` (from 0) over a rectangle */
+def link_to_page(index: _int64) : link_element {
+    made := new link_element();
+    made.page_index = index;
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** a link to a named destination (see text(...).anchor(name)) over a rectangle */
+def go_to(name: string) : link_element {
+    made := new link_element();
+    made.destination = name;
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** moves the flow position down by `points` */
+def gap(points: decimal) : gap_element {
+    made := new gap_element(points);
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/** the font the flow's text goes on in, from here */
+def font(which: standard_font, size: decimal) : font_element {
+    made := new font_element(which, size);
+    pdf_page_builder.open_page().add(made);
+    return made;
+}
+
+/* ------------------------------------------------------------------ colours */
+
+/** red, green and blue as fractions 0 .. 1 */
+def rgb(r: decimal, g: decimal, b: decimal) : pdf_color { return pdf_color.rgb(r, g, b); }
+/** cyan, magenta, yellow and black as fractions 0 .. 1 */
+def cmyk(c: decimal, m: decimal, y: decimal, k: decimal) : pdf_color { return pdf_color.cmyk(c, m, y, k); }
+/** a grey level: 0 black, 1 white (also pdf_color.grey(level)) */
+const light_grey : pdf_color = pdf_color.grey(0.8);
+/** a colour by CSS name or `#rrggbb`; throws pdf_exception for a name it does not know */
+def color(name: string) : pdf_color {
+    found := pdf_color.parse(name);
+    if(found == null) {
+        throw new pdf_exception("not a colour: " + name);
+    }
+    return found!!;
+}
+
+const black : pdf_color = pdf_color.grey(0);
+const white : pdf_color = pdf_color.grey(1);
+const grey : pdf_color = pdf_color.grey(0.5);
+const gray : pdf_color = pdf_color.grey(0.5);
+
+/* ------------------------------------------------------------------ fonts, alignment, paper */
+
+const courier : standard_font = standard_font.courier;
+const courier_bold : standard_font = standard_font.courier_bold;
+const courier_oblique : standard_font = standard_font.courier_oblique;
+const courier_bold_oblique : standard_font = standard_font.courier_bold_oblique;
+const helvetica : standard_font = standard_font.helvetica;
+const helvetica_bold : standard_font = standard_font.helvetica_bold;
+const helvetica_oblique : standard_font = standard_font.helvetica_oblique;
+const helvetica_bold_oblique : standard_font = standard_font.helvetica_bold_oblique;
+const times : standard_font = standard_font.times;
+const times_bold : standard_font = standard_font.times_bold;
+const times_italic : standard_font = standard_font.times_italic;
+const times_bold_italic : standard_font = standard_font.times_bold_italic;
+const symbol : standard_font = standard_font.symbol;
+const zapf_dingbats : standard_font = standard_font.zapf_dingbats;
+
+const left : text_align = text_align.left;
+const right : text_align = text_align.right;
+const center : text_align = text_align.center;
+const justify : text_align = text_align.justify;
+
+const a3 : paper = new paper(841.89, 1190.55, "A3");
+const a4 : paper = new paper(595.28, 841.89, "A4");
+const a5 : paper = new paper(419.53, 595.28, "A5");
+const letter : paper = new paper(612.0, 792.0, "LETTER");
+const legal : paper = new paper(612.0, 1008.0, "LEGAL");
+const tabloid : paper = new paper(792.0, 1224.0, "TABLOID");
+
+/* ------------------------------------------------------------------ the page builder */
+
+/**
+ * A page while its block is written: the size and margins chained before the block, then the elements
+ * the block makes, drawn in order when the block ends.
+ *
+ *     page(a4).landscape().margins(50) { ... }
+ *     page(300, 200).margins(20, 10, 20, 10) { ... }
+ *     page(a4);                                     // an empty page
+ */
+class pdf_page_builder {
+    document : pdf_document;
+    options : page_options;
+    elements : list<pdf_element> = new list<pdf_element>();
+    /** the page once made */
+    page : pdf_page? = null;
+    private done : bool = false;
+    /** the page whose block is being written */
+    static open : pdf_page_builder? = null;
+
+    pdf_page_builder(document: pdf_document) {
+        self->document = document;
+        options = document.page_defaults.copy();
+        document.pending_pages.add(self);
+    }
+
+    /** the page whose block is open; throws outside a page block */
+    static def open_page() : pdf_page_builder {
+        if(open == null) {
+            throw new pdf_exception("text(...), line(...) and the other words of a page belong inside page { }");
+        }
+        return open!!;
+    }
+
+    def size(size: paper) : self {
+        options.size = size;
+        return self;
+    }
+
+    /** the page turned: the longer side is its width */
+    def landscape() : self {
+        options.landscape = true;
+        return self;
+    }
+
+    /** the same margin on every side */
+    def margins(all: decimal) : self {
+        options.margins = page_margins.all(all);
+        return self;
+    }
+
+    def margins(top: decimal, right: decimal, bottom: decimal, left: decimal) : self {
+        options.margins = new page_margins(top, right, bottom, left);
+        return self;
+    }
+
+    /** the margins, then the content */
+    def margins(all: decimal, block: ()()) : self {
+        margins(all);
+        return content(block);
+    }
+
+    def landscape(block: ()()) : self {
+        landscape();
+        return content(block);
+    }
+
+    /** the font text on the page starts in */
+    def font(which: standard_font, size: decimal) : self {
+        options.font = which;
+        options.font_size = size;
+        return self;
+    }
+
+    /** the page's content: the words written in the block are drawn when it ends */
+    def content(block: ()()) : self {
+        make();
+        before : pdf_page_builder? = open;
+        open = self;
+        block();
+        open = before;
+        render();
+        return self;
+    }
+
+    /** an element of the page */
+    def add(element: pdf_element) {
+        elements.add(element);
+    }
+
+    /** makes the page in the document (once) */
+    def make() : pdf_page {
+        if(page == null) {
+            document.realize_pending_before(self);
+            page = document.add_page(options);
+            for(i : _int64 = 0; i < document.pending_pages.size(); i++) {
+                if((document.pending_pages.at(i) as object) == (self as object)) {
+                    document.pending_pages.remove_at(i);
+                    break;
+                }
+            }
+        }
+        return page!!;
+    }
+
+    /** draws the elements (once) */
+    def render() {
+        if(done) {
+            return;
+        }
+        done = true;
+        made := make();
+        for(i : _int64 = 0; i < elements.size(); i++) {
+            elements.at(i).render(document, made);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ elements */
+
+/** what a page block makes: something drawn when the block ends */
+class pdf_element {
+    /** draws the element on the document's current page; `page` is the page the block made */
+    def render(document: pdf_document, page: pdf_page);
+
+    /** y of the canvas (from the top) for a y of the API */
+    static def flip(document: pdf_document, y: decimal) : decimal {
+        if(document.from_top) {
+            return y;
+        }
+        return document.current_page().height - y;
+    }
+}
+
+/**
+ * A text of a page: `text("...")` and what is chained after it.
+ *
+ *     text("Hello").at(72, 720).font(helvetica_bold, 18).color(rgb(0.2, 0.2, 0.6))
+ *     text(paragraph).width(468).align(justify).line_gap(2)
+ *     text("read more").link("https://example.org").underline()
+ *     text("Chapter 1").anchor("ch1");    go_to("ch1").at(72, 72).width(100).height(12)
+ *     text("Hello ").continued(); text("world")
+ *
+ * Without `at`, the text starts at the flow position and moves it below itself. With `at(x, y)`, y is
+ * the top of the first line (PDF coordinates: from the bottom of the page; from the top with
+ * `from_top()`). Without `width`, the text wraps inside the right margin; `no_wrap()` keeps it on one line.
+ */
+class text_element base pdf_element {
+    content : string;
+    options : text_options = new text_options();
+    private has_position : bool = false;
+    private x : decimal = 0;
+    private y : decimal = 0;
+    private font_set : standard_font? = null;
+    private size_set : decimal = 0;
+    private color_set : pdf_color? = null;
+    private opacity_set : decimal = 0 - 1;
+
+    text_element(content: string) {
+        self->content = content;
+    }
+
+    /** the left edge and the top of the first line */
+    def at(x: decimal, y: decimal) : self { has_position = true; self->x = x; self->y = y; return self; }
+    def width(w: decimal) : self { options.width(w); return self; }
+    /** the height the text may take; it stops there */
+    def height(h: decimal) : self { options.height(h); return self; }
+    def align(a: text_align) : self { options.align(a); return self; }
+    def font(which: standard_font, size: decimal) : self { font_set = which; size_set = size; return self; }
+    def font(which: standard_font) : self { font_set = which; return self; }
+    def size(points: decimal) : self { size_set = points; return self; }
+    def color(c: pdf_color) : self { color_set = c; return self; }
+    def color(c: pdf_color, opacity: decimal) : self { color_set = c; opacity_set = opacity; return self; }
+    def line_gap(g: decimal) : self { options.line_gap(g); return self; }
+    def word_spacing(s: decimal) : self { options.word_spacing(s); return self; }
+    def character_spacing(s: decimal) : self { options.character_spacing(s); return self; }
+    def horizontal_scaling(percent: decimal) : self { options.horizontal_scaling(percent); return self; }
+    def indent(points: decimal) : self { options.indent(points); return self; }
+    def indent_all_lines(points: decimal) : self { options.indent_all_lines(points); return self; }
+    def columns(count: _int64, gap: decimal) : self { options.columns(count, gap); return self; }
+    /** the next text goes on where this one ends */
+    def continued() : self { options.continued(); return self; }
+    /** a text cut off by its height ends in an ellipsis */
+    def ellipsis() : self { options.ellipsis(); return self; }
+    def ellipsis(text: string) : self { options.ellipsis(text); return self; }
+    /** lines are broken after blanks only: hyphenated words and URLs move whole */
+    def break_at_whitespace() : self { options.line_break(line_breaking.whitespace); return self; }
+    /** one line, however long */
+    def no_wrap() : self { options.line_break(line_breaking.none); return self; }
+    def underline() : self { options.underline(); return self; }
+    def strike() : self { options.strike(); return self; }
+    def link(url: string) : self { options.link(url); return self; }
+    def link_to_page(index: _int64) : self { options.link_to_page(index); return self; }
+    /** the text is a link to the named destination */
+    def go_to(name: string) : self { options.go_to(name); return self; }
+    /** the text's place becomes the named destination `name` */
+    def anchor(name: string) : self { options.destination(name); return self; }
+    def paragraph_gap(g: decimal) : self { options.paragraph_gap(g); return self; }
+    def oblique() : self { options.oblique(); return self; }
+    def oblique(degrees: decimal) : self { options.oblique(degrees); return self; }
+    def outlined() : self { options.outlined(); return self; }
+    def decoration_thickness(t: decimal) : self { options.decoration_thickness(t); return self; }
+    def underline_offset(offset: decimal) : self { options.underline_offset(offset); return self; }
+    def baseline(b: text_baseline) : self { options.baseline(b); return self; }
+    def rotation(degrees: decimal) : self { options.rotation(degrees); return self; }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        canvas := document.canvas;
+        if(font_set != null) {
+            canvas.font(font_set!!);
+        }
+        if(size_set > 0) {
+            canvas.font_size(size_set);
+        }
+        if(color_set != null) {
+            if(opacity_set >= 0) {
+                canvas.fill_color(color_set!!, opacity_set);
+            } else {
+                canvas.fill_color(color_set!!);
+            }
+        }
+        if(has_position) {
+            canvas.text_at(content, x, flip(document, y), options);
+        } else {
+            canvas.text(content, options);
+        }
+    }
+}
+
+/**
+ * A line, rectangle, rounded rectangle, circle, ellipse, polygon or SVG path and how it is painted.
+ *
+ *     line(72, 660, 540, 660).width(0.5).stroke(grey)
+ *     rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0))
+ *     rounded_rect(72, 400, 200, 100, 8).fill(white).stroke(black)
+ *     circle(300, 300, 40).width(2).dash(4, 2).stroke(color("steelblue"))
+ *     path("M 10 10 L 100 10 Q 150 60 100 110 Z").fill(grey).opacity(0.5)
+ *
+ * A shape with neither `fill` nor `stroke` is stroked in black. `width` is the line width.
+ */
+class shape_element base pdf_element {
+    static const kind_line : _int64 = 0;
+    static const kind_rect : _int64 = 1;
+    static const kind_rounded_rect : _int64 = 2;
+    static const kind_circle : _int64 = 3;
+    static const kind_ellipse : _int64 = 4;
+    static const kind_polygon : _int64 = 5;
+    static const kind_path : _int64 = 6;
+
+    kind : _int64;
+    values : decimal[];
+    svg : string = "";
+    private line_width_set : decimal = 0 - 1;
+    private stroke_set : bool = false;
+    private stroke_color_set : pdf_color? = null;
+    private fill_set : bool = false;
+    private fill_color_set : pdf_color? = null;
+    private dash_lengths : decimal[]? = null;
+    private dash_phase : decimal = 0;
+    private opacity_set : decimal = 0 - 1;
+    private cap_set : line_cap? = null;
+    private join_set : line_join? = null;
+    private even_odd : bool = false;
+    private rotation_set : decimal = 0;
+    private rotation_x : decimal = 0;
+    private rotation_y : decimal = 0;
+
+    shape_element(kind: _int64, values: decimal[]) {
+        self->kind = kind;
+        self->values = values;
+    }
+
+    /** the line width */
+    def width(w: decimal) : self { line_width_set = w; return self; }
+    def stroke() : self { stroke_set = true; return self; }
+    def stroke(c: pdf_color) : self { stroke_set = true; stroke_color_set = c; return self; }
+    def fill() : self { fill_set = true; return self; }
+    def fill(c: pdf_color) : self { fill_set = true; fill_color_set = c; return self; }
+    /** filled with `c` at `opacity` (0 clear to 1 solid) */
+    def fill(c: pdf_color, opacity: decimal) : self { fill_set = true; fill_color_set = c; opacity_set = opacity; return self; }
+    /** the even-odd rule decides what is inside */
+    def fill_even_odd(c: pdf_color) : self { fill_set = true; fill_color_set = c; even_odd = true; return self; }
+    /** dashes of `on` points with gaps of the same length */
+    def dash(on: decimal) : self { dash_lengths = new decimal[] { on, on }; return self; }
+    def dash(on: decimal, off: decimal) : self { dash_lengths = new decimal[] { on, off }; return self; }
+    def dash(lengths: decimal[], phase: decimal) : self { dash_lengths = lengths; dash_phase = phase; return self; }
+    def opacity(o: decimal) : self { opacity_set = o; return self; }
+    def cap(c: line_cap) : self { cap_set = c; return self; }
+    def join(j: line_join) : self { join_set = j; return self; }
+    /** the shape turned by `degrees` around (x, y) */
+    def rotate(degrees: decimal, x: decimal, y: decimal) : self { rotation_set = degrees; rotation_x = x; rotation_y = y; return self; }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        c := document.canvas;
+        h : decimal = document.current_page().height;
+        c.save();
+        if(opacity_set >= 0) {
+            c.opacity(opacity_set);
+        }
+        if(line_width_set >= 0) {
+            c.line_width(line_width_set);
+        }
+        if(cap_set != null) {
+            c.cap(cap_set!!);
+        }
+        if(join_set != null) {
+            c.join(join_set!!);
+        }
+        if(dash_lengths != null) {
+            c.dash(dash_lengths!!, dash_phase);
+        }
+        if(rotation_set != 0) {
+            c.rotate(0 - rotation_set, rotation_x, flip(document, rotation_y));
+        }
+        if(kind == kind_line) {
+            c.move_to(values[0], flip(document, values[1]));
+            c.line_to(values[2], flip(document, values[3]));
+        } else if(kind == kind_rect) {
+            c.rect(values[0], top_of(document, values[1], values[3]), values[2], values[3]);
+        } else if(kind == kind_rounded_rect) {
+            c.rounded_rect(values[0], top_of(document, values[1], values[3]), values[2], values[3], values[4]);
+        } else if(kind == kind_circle) {
+            c.circle(values[0], flip(document, values[1]), values[2]);
+        } else if(kind == kind_ellipse) {
+            c.ellipse(values[0], flip(document, values[1]), values[2], values[3]);
+        } else if(kind == kind_polygon) {
+            flipped := new decimal[sizeof(values)];
+            for(i : _int64 = 0; i < sizeof(values); i++) {
+                if(i % 2 == 1) {
+                    flipped[i] = flip(document, values[i]);
+                } else {
+                    flipped[i] = values[i];
+                }
+            }
+            c.polygon(flipped);
+        } else if(kind == kind_path) {
+            if(!document.from_top) {
+                c.transform(1, 0, 0, 0 - 1, 0, h);
+            }
+            c.path(svg);
+        }
+        if(fill_set && fill_color_set != null) {
+            c.fill_color(fill_color_set!!);
+        }
+        if(stroke_set && stroke_color_set != null) {
+            c.stroke_color(stroke_color_set!!);
+        }
+        if(fill_set && stroke_set) {
+            if(even_odd) {
+                c.fill_and_stroke_even_odd();
+            } else {
+                c.fill_and_stroke();
+            }
+        } else if(fill_set) {
+            if(even_odd) {
+                c.fill_even_odd();
+            } else {
+                c.fill();
+            }
+        } else {
+            c.stroke();
+        }
+        c.restore();
+    }
+
+    /** the canvas y of the top edge of a box whose API y is its bottom (or top, with from_top) */
+    private static def top_of(document: pdf_document, y: decimal, height: decimal) : decimal {
+        if(document.from_top) {
+            return y;
+        }
+        return document.current_page().height - y - height;
+    }
+}
+
+/**
+ * An image of a page and how it is placed.
+ *
+ *     image(new file("logo.png")).at(400, 700).width(120)
+ *     image(photo).fit(300, 200).align(image_align.center)
+ *     image(photo).at(72, 72).opacity(0.5).link("https://example.org")
+ *
+ * `at(x, y)` is the bottom left corner of the image (the top left with `from_top()`); for `fit`, `cover`
+ * and `scale_down` it is the corner of the box. Without `at`, the image goes at the flow position and
+ * moves it below itself.
+ */
+class image_element base pdf_element {
+    source : pdf_image;
+    options : image_options = new image_options();
+    private has_position : bool = false;
+    private x : decimal = 0;
+    private y : decimal = 0;
+
+    image_element(source: pdf_image) {
+        self->source = source;
+    }
+
+    def at(x: decimal, y: decimal) : self { has_position = true; self->x = x; self->y = y; return self; }
+    def width(w: decimal) : self { options.width(w); return self; }
+    def height(h: decimal) : self { options.height(h); return self; }
+    def scale(factor: decimal) : self { options.scale(factor); return self; }
+    def fit(w: decimal, h: decimal) : self { options.fit(w, h); return self; }
+    def scale_down(w: decimal, h: decimal) : self { options.scale_down(w, h); return self; }
+    def cover(w: decimal, h: decimal) : self { options.cover(w, h); return self; }
+    def align(a: image_align) : self { options.align(a); return self; }
+    def valign(v: image_valign) : self { options.valign(v); return self; }
+    def flip_horizontal() : self { options.flip_horizontal(); return self; }
+    def flip_vertical() : self { options.flip_vertical(); return self; }
+    def opacity(o: decimal) : self { options.opacity(o); return self; }
+    def link(url: string) : self { options.link(url); return self; }
+    def go_to(name: string) : self { options.go_to(name); return self; }
+    def anchor(name: string) : self { options.destination(name); return self; }
+    def keep_orientation() : self { options.keep_orientation(); return self; }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        canvas := document.canvas;
+        if(!has_position) {
+            canvas.image(source, options);
+            return;
+        }
+        top : decimal = y;
+        if(!document.from_top) {
+            size : decimal[] = pdf_canvas.image_size(source, options);
+            box_height : decimal = size[1];
+            if(options.fit_box != null || options.scale_down_box != null || options.cover_box != null) {
+                box_height = size[3];
+            }
+            top = document.current_page().height - y - box_height;
+        }
+        canvas.image(source, x, top, options);
+    }
+}
+
+/**
+ * A link over a rectangle of the page: to a URL, to a page, or to a named destination.
+ *
+ *     link("https://example.org").at(72, 100).width(200).height(14)
+ *     link_to_page(0).at(72, 72).width(100).height(12)
+ *     go_to("ch1").at(72, 72).width(100).height(12)
+ *
+ * `at(x, y)` is the bottom left corner (the top left with `from_top()`).
+ */
+class link_element base pdf_element {
+    url : string = "";
+    page_index : _int64 = 0 - 1;
+    destination : string = "";
+    private x : decimal = 0;
+    private y : decimal = 0;
+    private w : decimal = 0;
+    private h : decimal = 0;
+
+    def at(x: decimal, y: decimal) : self { self->x = x; self->y = y; return self; }
+    def width(w: decimal) : self { self->w = w; return self; }
+    def height(h: decimal) : self { self->h = h; return self; }
+    /** the rectangle in one call */
+    def rect(x: decimal, y: decimal, w: decimal, h: decimal) : self { self->x = x; self->y = y; self->w = w; self->h = h; return self; }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        top : decimal = y;
+        if(!document.from_top) {
+            top = document.current_page().height - y - h;
+        }
+        if(page_index >= 0) {
+            document.canvas.link_to_page(x, top, w, h, page_index);
+        } else if(destination != "") {
+            document.canvas.go_to(x, top, w, h, destination);
+        } else {
+            document.canvas.link(x, top, w, h, url);
+        }
+    }
+}
+
+/** `gap(points)`: the flow position moves down */
+class gap_element base pdf_element {
+    points : decimal;
+
+    gap_element(points: decimal) {
+        self->points = points;
+    }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        document.canvas.y = document.canvas.y + points;
+    }
+}
+
+/** `font(which, size)`: the font of the text that follows in the flow */
+class font_element base pdf_element {
+    which : standard_font;
+    size : decimal;
+
+    font_element(which: standard_font, size: decimal) {
+        self->which = which;
+        self->size = size;
+    }
+
+    override def render(document: pdf_document, page: pdf_page) {
+        document.canvas.font(which, size);
+    }
+}

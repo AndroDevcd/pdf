@@ -1,0 +1,613 @@
+mod pdf;
+
+import ( std.io, std.math )
+
+/**
+ * The 14 fonts every PDF reader has (ISO 32000-1, 9.6.2.2). A document names them and embeds nothing;
+ * their widths come from Adobe's AFM files, carried inside this package.
+ *
+ *     text("Hello").font(helvetica_bold, 18)
+ *     standard_font.times.postscript_name()        // "Times-Roman"
+ *
+ * `symbol` and `zapf_dingbats` have their own encodings: the text given is mapped through the font's
+ * character codes, so "a" in Symbol is an alpha.
+ */
+enum standard_font {
+    courier,
+    courier_bold,
+    courier_oblique,
+    courier_bold_oblique,
+    helvetica,
+    helvetica_bold,
+    helvetica_oblique,
+    helvetica_bold_oblique,
+    times,
+    times_bold,
+    times_italic,
+    times_bold_italic,
+    symbol,
+    zapf_dingbats
+}
+
+/** the names the fonts have in a PDF and in their AFM files */
+class standard_fonts {
+    /** the PostScript name: `Times-Roman` for `times` */
+    static def postscript_name(font: standard_font) : string {
+        when(font) {
+            courier -> { return "Courier"; }
+            courier_bold -> { return "Courier-Bold"; }
+            courier_oblique -> { return "Courier-Oblique"; }
+            courier_bold_oblique -> { return "Courier-BoldOblique"; }
+            helvetica -> { return "Helvetica"; }
+            helvetica_bold -> { return "Helvetica-Bold"; }
+            helvetica_oblique -> { return "Helvetica-Oblique"; }
+            helvetica_bold_oblique -> { return "Helvetica-BoldOblique"; }
+            times -> { return "Times-Roman"; }
+            times_bold -> { return "Times-Bold"; }
+            times_italic -> { return "Times-Italic"; }
+            times_bold_italic -> { return "Times-BoldItalic"; }
+            symbol -> { return "Symbol"; }
+            zapf_dingbats -> { return "ZapfDingbats"; }
+        }
+        return "Helvetica";
+    }
+
+    /** the font of a PostScript name, or null for a name that is not one of the 14 */
+    static def of_name(name: string) : standard_font? {
+        all := new standard_font[] { standard_font.courier, standard_font.courier_bold, standard_font.courier_oblique,
+            standard_font.courier_bold_oblique, standard_font.helvetica, standard_font.helvetica_bold, standard_font.helvetica_oblique,
+            standard_font.helvetica_bold_oblique, standard_font.times, standard_font.times_bold, standard_font.times_italic,
+            standard_font.times_bold_italic, standard_font.symbol, standard_font.zapf_dingbats };
+        for(i : _int64 = 0; i < sizeof(all); i++) {
+            if(postscript_name(all[i]) == name) {
+                return all[i];
+            }
+        }
+        return null;
+    }
+
+    /** true when `name` is one of the 14 PostScript names */
+    static def is_standard(name: string) : bool {
+        return of_name(name) != null;
+    }
+
+    /** the AFM text of a font (the file Adobe published, carried in the package) */
+    static def afm_text(font: standard_font) : string {
+        when(font) {
+            courier -> { return afm_courier.text(); }
+            courier_bold -> { return afm_courier_bold.text(); }
+            courier_oblique -> { return afm_courier_oblique.text(); }
+            courier_bold_oblique -> { return afm_courier_bold_oblique.text(); }
+            helvetica -> { return afm_helvetica.text(); }
+            helvetica_bold -> { return afm_helvetica_bold.text(); }
+            helvetica_oblique -> { return afm_helvetica_oblique.text(); }
+            helvetica_bold_oblique -> { return afm_helvetica_bold_oblique.text(); }
+            times -> { return afm_times_roman.text(); }
+            times_bold -> { return afm_times_bold.text(); }
+            times_italic -> { return afm_times_italic.text(); }
+            times_bold_italic -> { return afm_times_bold_italic.text(); }
+            symbol -> { return afm_symbol.text(); }
+            zapf_dingbats -> { return afm_zapf_dingbats.text(); }
+        }
+        return afm_helvetica.text();
+    }
+}
+
+@embed("data/Courier.afm")
+class afm_courier { }
+@embed("data/Courier-Bold.afm")
+class afm_courier_bold { }
+@embed("data/Courier-Oblique.afm")
+class afm_courier_oblique { }
+@embed("data/Courier-BoldOblique.afm")
+class afm_courier_bold_oblique { }
+@embed("data/Helvetica.afm")
+class afm_helvetica { }
+@embed("data/Helvetica-Bold.afm")
+class afm_helvetica_bold { }
+@embed("data/Helvetica-Oblique.afm")
+class afm_helvetica_oblique { }
+@embed("data/Helvetica-BoldOblique.afm")
+class afm_helvetica_bold_oblique { }
+@embed("data/Times-Roman.afm")
+class afm_times_roman { }
+@embed("data/Times-Bold.afm")
+class afm_times_bold { }
+@embed("data/Times-Italic.afm")
+class afm_times_italic { }
+@embed("data/Times-BoldItalic.afm")
+class afm_times_bold_italic { }
+@embed("data/Symbol.afm")
+class afm_symbol { }
+@embed("data/ZapfDingbats.afm")
+class afm_zapf_dingbats { }
+
+/**
+ * The metrics of one of the 14 fonts, read from its AFM file: the glyph widths, the kerning pairs,
+ * the ascender, descender and bounding box, and how a character becomes a glyph (WinAnsiEncoding,
+ * or the font's own encoding for Symbol and ZapfDingbats). A port of pdfkit's AFMFont.
+ *
+ *     metrics := afm_font.of(standard_font.helvetica);     // read once, shared by every document
+ *     metrics.width_of_glyph("A")                           // 667
+ *     metrics.kern_pair("A", "V")                           // -70
+ *     metrics.glyphs_for("A€")                         // ["A", "Euro"]
+ *     metrics.encode("A€")                             // [0x41, 0x80]: one byte per character
+ *
+ * Widths are in 1/1000 of the font size. A character the encoding has no byte for becomes `.notdef`
+ * and byte 0, so every character stays one byte.
+ */
+class afm_font {
+    name : string = "";
+    bbox : decimal[] = new decimal[4];
+    ascender : decimal = 0;
+    descender : decimal = 0;
+    x_height : decimal = 0;
+    cap_height : decimal = 0;
+    line_gap : decimal = 0;
+    /** the glyph widths by glyph name */
+    glyph_widths : dictionary<string, decimal> = new dictionary<string, decimal>();
+    /** kerning: left glyph, right glyph, amount */
+    kern_pairs : dictionary<string, dictionary<string, decimal>> = new dictionary<string, dictionary<string, decimal>>();
+    /** the number of kerning pairs */
+    kern_pair_count : _int64 = 0;
+    /** the font's own encoding (code to glyph name), for a font whose EncodingScheme is FontSpecific; null otherwise */
+    built_in_encoding : dictionary<_int64, string>? = null;
+
+    private static loaded : dictionary<string, afm_font> = new dictionary<string, afm_font>();
+    private static standard_names : string[]? = null;
+    private static win_ansi : dictionary<_int64, _int64>? = null;
+
+    /** the metrics of `font`, read from its AFM file the first time */
+    static def of(font: standard_font) : afm_font {
+        key : string = standard_fonts.postscript_name(font);
+        found := loaded.at(key);
+        if(found != null) {
+            return found!!;
+        }
+        made := parse(standard_fonts.afm_text(font));
+        loaded.put(key, made);
+        return made;
+    }
+
+    /** the metrics in an AFM text */
+    static def parse(afm: string) : afm_font {
+        font := new afm_font();
+        lines := io_strings.split_lines(afm);
+        section : string = "";
+        has_ascender : bool = false;
+        has_descender : bool = false;
+        font_specific : bool = false;
+        codes := new dictionary<_int64, string>();
+        for(i : _int64 = 0; i < lines.size(); i++) {
+            line : string = io_strings.trim(lines.at(i));
+            if(line == "") {
+                continue;
+            }
+            parts := fields(line);
+            key : string = parts.at(0);
+            if(key == "StartCharMetrics") { section = "chars"; continue; }
+            if(key == "EndCharMetrics") { section = ""; continue; }
+            if(key == "StartKernPairs") { section = "kern"; continue; }
+            if(key == "EndKernPairs") { section = ""; continue; }
+            if(section == "chars") {
+                if(key == "C") {
+                    char_line(font, line, codes);
+                }
+            } else if(section == "kern") {
+                if(key == "KPX" && parts.size() >= 4) {
+                    font.add_kern(parts.at(1), parts.at(2), io_strings.parse_number(parts.at(3)));
+                }
+            } else if(key == "FontName" && parts.size() > 1) {
+                font.name = parts.at(1);
+            } else if(key == "FontBBox" && parts.size() >= 5) {
+                for(k : _int64 = 0; k < 4; k++) {
+                    font.bbox[k] = io_strings.parse_number(parts.at(k + 1));
+                }
+            } else if(key == "Ascender" && parts.size() > 1) {
+                font.ascender = io_strings.parse_number(parts.at(1));
+                has_ascender = true;
+            } else if(key == "Descender" && parts.size() > 1) {
+                font.descender = io_strings.parse_number(parts.at(1));
+                has_descender = true;
+            } else if(key == "XHeight" && parts.size() > 1) {
+                font.x_height = io_strings.parse_number(parts.at(1));
+            } else if(key == "CapHeight" && parts.size() > 1) {
+                font.cap_height = io_strings.parse_number(parts.at(1));
+            } else if(key == "EncodingScheme" && parts.size() > 1) {
+                font_specific = parts.at(1) == "FontSpecific";
+            }
+        }
+        if(!has_ascender) {
+            font.ascender = font.bbox[3];
+        }
+        if(!has_descender) {
+            font.descender = font.bbox[1];
+        }
+        font.line_gap = font.bbox[3] - font.bbox[1] - (font.ascender - font.descender);
+        if(font_specific) {
+            font.built_in_encoding = codes;
+        }
+        return font;
+    }
+
+    /** the words of a line, separated by blanks */
+    private static def fields(line: string) : list<string> {
+        result := new list<string>();
+        d : _int8[] = line.data!!;
+        n : _int64 = sizeof(d);
+        start : _int64 = 0 - 1;
+        for(i : _int64 = 0; i <= n; i++) {
+            blank : bool = i == n || d[i] == ' ' || d[i] == '\t';
+            if(blank) {
+                if(start >= 0) {
+                    result.add(new string(d, start, i));
+                    start = 0 - 1;
+                }
+            } else if(start < 0) {
+                start = i;
+            }
+        }
+        return result;
+    }
+
+    /** `C 32 ; WX 278 ; N space ; B 0 0 0 0 ;` */
+    private static def char_line(font: afm_font, line: string, codes: dictionary<_int64, string>) {
+        items := io_strings.split(line, ';');
+        code : _int64 = 0 - 1;
+        width : decimal = 0;
+        glyph : string = "";
+        for(i : _int64 = 0; i < items.size(); i++) {
+            parts := fields(items.at(i));
+            if(parts.size() < 2) {
+                continue;
+            }
+            if(parts.at(0) == "C") {
+                code = io_strings.parse_number(parts.at(1));
+            } else if(parts.at(0) == "WX") {
+                width = io_strings.parse_number(parts.at(1));
+            } else if(parts.at(0) == "N") {
+                glyph = parts.at(1);
+            }
+        }
+        if(glyph != "") {
+            font.glyph_widths.put(glyph, width);
+            if(code >= 0) {
+                codes.put(code, glyph);
+            }
+        }
+    }
+
+    private def add_kern(left: string, right: string, amount: decimal) {
+        rights := kern_pairs.at(left);
+        if(rights == null) {
+            made := new dictionary<string, decimal>();
+            kern_pairs.put(left, made);
+            rights = made;
+        }
+        if(!rights!!.contains_key(right)) {
+            kern_pair_count++;
+        }
+        rights!!.put(right, amount);
+    }
+
+    /** the names of the glyphs of WinAnsiEncoding, by code (256 entries; `.notdef` where there is none) */
+    static def standard_glyph_names() : string[] {
+        if(standard_names != null) {
+            return standard_names!!;
+        }
+        table := `
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+            .notdef       .notdef        .notdef        .notdef
+
+            space         exclam         quotedbl       numbersign
+            dollar        percent        ampersand      quotesingle
+            parenleft     parenright     asterisk       plus
+            comma         hyphen         period         slash
+            zero          one            two            three
+            four          five           six            seven
+            eight         nine           colon          semicolon
+            less          equal          greater        question
+
+            at            A              B              C
+            D             E              F              G
+            H             I              J              K
+            L             M              N              O
+            P             Q              R              S
+            T             U              V              W
+            X             Y              Z              bracketleft
+            backslash     bracketright   asciicircum    underscore
+
+            grave         a              b              c
+            d             e              f              g
+            h             i              j              k
+            l             m              n              o
+            p             q              r              s
+            t             u              v              w
+            x             y              z              braceleft
+            bar           braceright     asciitilde     .notdef
+
+            Euro          .notdef        quotesinglbase florin
+            quotedblbase  ellipsis       dagger         daggerdbl
+            circumflex    perthousand    Scaron         guilsinglleft
+            OE            .notdef        Zcaron         .notdef
+            .notdef       quoteleft      quoteright     quotedblleft
+            quotedblright bullet         endash         emdash
+            tilde         trademark      scaron         guilsinglright
+            oe            .notdef        zcaron         ydieresis
+
+            space         exclamdown     cent           sterling
+            currency      yen            brokenbar      section
+            dieresis      copyright      ordfeminine    guillemotleft
+            logicalnot    hyphen         registered     macron
+            degree        plusminus      twosuperior    threesuperior
+            acute         mu             paragraph      periodcentered
+            cedilla       onesuperior    ordmasculine   guillemotright
+            onequarter    onehalf        threequarters  questiondown
+
+            Agrave        Aacute         Acircumflex    Atilde
+            Adieresis     Aring          AE             Ccedilla
+            Egrave        Eacute         Ecircumflex    Edieresis
+            Igrave        Iacute         Icircumflex    Idieresis
+            Eth           Ntilde         Ograve         Oacute
+            Ocircumflex   Otilde         Odieresis      multiply
+            Oslash        Ugrave         Uacute         Ucircumflex
+            Udieresis     Yacute         Thorn          germandbls
+
+            agrave        aacute         acircumflex    atilde
+            adieresis     aring          ae             ccedilla
+            egrave        eacute         ecircumflex    edieresis
+            igrave        iacute         icircumflex    idieresis
+            eth           ntilde         ograve         oacute
+            ocircumflex   otilde         odieresis      divide
+            oslash        ugrave         uacute         ucircumflex
+            udieresis     yacute         thorn          ydieresis
+        `;
+        words := pdf_chars.words(table);
+        names := new string[256];
+        for(i : _int64 = 0; i < 256; i++) {
+            if(i < words.size()) {
+                names[i] = words.at(i);
+            } else {
+                names[i] = ".notdef";
+            }
+        }
+        standard_names = names;
+        return names;
+    }
+
+    /** the WinAnsi byte of a code point where WinAnsi differs from Latin-1 (0x80 - 0x9F), and the look-alikes of a few others */
+    static def win_ansi_map() : dictionary<_int64, _int64> {
+        if(win_ansi != null) {
+            return win_ansi!!;
+        }
+        m := new dictionary<_int64, _int64>();
+        m.put(402, 131); m.put(8211, 150); m.put(8212, 151); m.put(8216, 145); m.put(8217, 146); m.put(8218, 130);
+        m.put(8220, 147); m.put(8221, 148); m.put(8222, 132); m.put(8224, 134); m.put(8225, 135); m.put(8226, 149);
+        m.put(8230, 133); m.put(8364, 128); m.put(8240, 137); m.put(8249, 139); m.put(8250, 155); m.put(710, 136);
+        m.put(8482, 153); m.put(338, 140); m.put(339, 156); m.put(732, 152); m.put(352, 138); m.put(353, 154);
+        m.put(376, 159); m.put(381, 142); m.put(382, 158);
+        // no glyph of their own in WinAnsi, the closest one reads the same
+        m.put(8208, 45);        // hyphen
+        m.put(8209, 45);        // non-breaking hyphen
+        m.put(8239, 160);       // narrow no-break space
+        win_ansi = m;
+        return m;
+    }
+
+    /** the code written to the PDF for a character */
+    static def output_code(point: _int64) : _int64 {
+        mapped := win_ansi_map().at(point);
+        if(mapped != null) {
+            return mapped!!;
+        }
+        return point;
+    }
+
+    /** the glyph of a character: through the font's own encoding, or WinAnsi */
+    def glyph_of(point: _int64) : string {
+        code : _int64 = output_code(point);
+        if(built_in_encoding != null) {
+            found := built_in_encoding!!.at(code);
+            if(found == null) {
+                return ".notdef";
+            }
+            return found!!;
+        }
+        if(code < 0 || code > 255) {
+            return ".notdef";
+        }
+        return standard_glyph_names()[code];
+    }
+
+    /** the glyph of every character of `text` */
+    def glyphs_for(text: string) : list<string> {
+        points := pdf_chars.code_points(text);
+        result := new list<string>();
+        for(i : _int64 = 0; i < sizeof(points); i++) {
+            result.add(glyph_of(points[i]));
+        }
+        return result;
+    }
+
+    /** one byte per character: its WinAnsi code, 0 for a character WinAnsi cannot hold */
+    def encode(text: string) : _int64[] {
+        points := pdf_chars.code_points(text);
+        result := new _int64[sizeof(points)];
+        for(i : _int64 = 0; i < sizeof(points); i++) {
+            code : _int64 = output_code(points[i]);
+            if(code > 0xFF) {
+                code = 0;
+            }
+            result[i] = code;
+        }
+        return result;
+    }
+
+    /** the width of a glyph, 0 for one the font has not got */
+    def width_of_glyph(glyph: string) : decimal {
+        found := glyph_widths.at(glyph);
+        if(found == null) {
+            return 0;
+        }
+        return found!!;
+    }
+
+    /** the kerning between two glyphs, 0 when there is none */
+    def kern_pair(left: string, right: string) : decimal {
+        rights := kern_pairs.at(left);
+        if(rights == null) {
+            return 0;
+        }
+        amount := rights!!.at(right);
+        if(amount == null) {
+            return 0;
+        }
+        return amount!!;
+    }
+
+    /** the advance of each glyph: its width plus the kerning with the glyph after it */
+    def advances_for(glyphs: list<string>) : decimal[] {
+        result := new decimal[glyphs.size()];
+        for(i : _int64 = 0; i < glyphs.size(); i++) {
+            left : string = glyphs.at(i);
+            advance : decimal = width_of_glyph(left);
+            if(i + 1 < glyphs.size()) {
+                advance = advance + kern_pair(left, glyphs.at(i + 1));
+            }
+            result[i] = advance;
+        }
+        return result;
+    }
+
+    /** the width of `text` at `size` points, kerning included */
+    def width_of(text: string, size: decimal) : decimal {
+        advances := advances_for(glyphs_for(text));
+        width : decimal = 0;
+        for(i : _int64 = 0; i < sizeof(advances); i++) {
+            width = width + advances[i];
+        }
+        return width * size / 1000;
+    }
+
+    /** the number of glyphs the font has widths for */
+    def glyph_count() : _int64 {
+        return glyph_widths.size();
+    }
+}
+
+/** the bytes and advances of a text in a font: what a TJ operator is written from */
+class glyph_run {
+    /** the byte of each character */
+    codes : _int64[] = new _int64[0];
+    /** how far each character moves the pen: its width plus kerning (1/1000 of the size) */
+    advances : decimal[] = new decimal[0];
+    /** the width of each character's glyph alone */
+    widths : decimal[] = new decimal[0];
+
+    def size() : _int64 {
+        return sizeof(codes);
+    }
+}
+
+/**
+ * One of the standard fonts as a document uses it: its metrics, its resource name (`F1`), its font
+ * dictionary, and the texts it encodes and measures. A port of pdfkit's StandardFont.
+ *
+ *     f := new pdf_font(standard_font.helvetica, "F1");
+ *     f.width_of("Hello", 12)        // in points
+ *     f.line_height(12, true)        // ascender - descender + line gap, scaled
+ *     f.encode("Hi")                 // the bytes and advances for a TJ operator
+ */
+class pdf_font {
+    /** which of the 14 */
+    which : standard_font;
+    /** the PostScript name */
+    name : string;
+    /** the resource name in the page's font dictionary */
+    id : string;
+    metrics : afm_font;
+    /** the font dictionary object, made when a page first uses the font */
+    dictionary : pdf_object? = null;
+    private embedded : bool = false;
+
+    pdf_font(which: standard_font, id: string) {
+        self->which = which;
+        self->id = id;
+        name = standard_fonts.postscript_name(which);
+        metrics = afm_font.of(which);
+    }
+
+    def ascender() : decimal { return metrics.ascender; }
+    def descender() : decimal { return metrics.descender; }
+    def x_height() : decimal { return metrics.x_height; }
+    def cap_height() : decimal { return metrics.cap_height; }
+    def line_gap() : decimal { return metrics.line_gap; }
+    def bbox() : decimal[] { return metrics.bbox; }
+
+    /** the height of a line at `size`: ascender minus descender, with the font's line gap when asked */
+    def line_height(size: decimal, include_gap: bool) : decimal {
+        gap : decimal = 0;
+        if(include_gap) {
+            gap = metrics.line_gap;
+        }
+        return (metrics.ascender + gap - metrics.descender) / 1000 * size;
+    }
+
+    /** the width of `text` at `size` points */
+    def width_of(text: string, size: decimal) : decimal {
+        return metrics.width_of(text, size);
+    }
+
+    /** the bytes and advances of `text` */
+    def encode(text: string) : glyph_run {
+        run := new glyph_run();
+        run.codes = metrics.encode(text);
+        glyphs := metrics.glyphs_for(text);
+        run.advances = metrics.advances_for(glyphs);
+        run.widths = new decimal[glyphs.size()];
+        for(i : _int64 = 0; i < glyphs.size(); i++) {
+            run.widths[i] = metrics.width_of_glyph(glyphs.at(i));
+        }
+        return run;
+    }
+
+    /** the kerning between the last character of `left` and the first of `right` (what joining two measured words adds) */
+    def boundary_kerning(left: string, right: string) : decimal {
+        a := pdf_chars.code_points(left);
+        b := pdf_chars.code_points(right);
+        if(sizeof(a) == 0 || sizeof(b) == 0) {
+            return 0;
+        }
+        return metrics.kern_pair(metrics.glyph_of(a[sizeof(a) - 1]), metrics.glyph_of(b[0]));
+    }
+
+    /** the font dictionary object in `document`, made on the first call */
+    def ref(document: pdf_document) : pdf_object {
+        if(dictionary == null) {
+            dictionary = document.add_object();
+        }
+        return dictionary!!;
+    }
+
+    /** fills the font dictionary; called when the document is finished */
+    def finalize() {
+        if(embedded || dictionary == null) {
+            return;
+        }
+        embedded = true;
+        data := dictionary!!.data;
+        data.put_name("Type", "Font");
+        data.put_name("BaseFont", name);
+        data.put_name("Subtype", "Type1");
+        if(metrics.built_in_encoding == null) {
+            data.put_name("Encoding", "WinAnsiEncoding");
+        }
+        dictionary!!.end();
+    }
+}

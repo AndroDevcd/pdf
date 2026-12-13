@@ -1,0 +1,529 @@
+mod pdf;
+
+import ( std.io, std.math )
+
+/** a place where a text may be broken: before the character at `position`; `required` for a line end in the text */
+class line_break_point {
+    position : _int64;
+    required : bool;
+
+    line_break_point(position: _int64, required: bool) {
+        self->position = position;
+        self->required = required;
+    }
+}
+
+/**
+ * Where a text may be broken into lines: the rules of Unicode line breaking (UAX #14) that matter for
+ * the text a document holds, as the `linebreak` package pdfkit uses applies them.
+ *
+ *     points := pdf_chars.code_points("a design-system");
+ *     breaks := line_breaker.breaks(points);      // before "design-" (after the space), before "system", at the end
+ *
+ * A break is allowed after blanks, after a hyphen or a slash that is not followed by a digit or
+ * another of its kind, after a soft hyphen, a zero-width space, a tab, an en dash; a line feed or a
+ * carriage return makes one required. No break goes before a closing bracket or punctuation. The
+ * last break is at the end of the text. Scripts without spaces (CJK) are not broken between letters.
+ */
+class line_breaker {
+    /** closing punctuation nothing is broken before: `) ] } ! , . / ; : ?` */
+    private static def closes(p: _int64) : bool {
+        return p == ')' || p == ']' || p == '}' || p == '!' || p == ',' || p == '.' || p == '/' || p == ';' || p == ':' || p == '?'
+            || p == 0x2019 || p == 0x201D || p == 0x3001 || p == 0x3002;
+    }
+
+    /** characters a break may follow: tab, soft hyphen, zero-width space, hyphens and dashes of Unicode */
+    private static def break_after(p: _int64) : bool {
+        return p == 9 || p == 0xAD || p == 0x200B || p == 0x2010 || p == 0x2012 || p == 0x2013 || p == 0x2014 || p == 0x0B || p == 0x0C;
+    }
+
+    private static def is_digit(p: _int64) : bool {
+        return p >= '0' && p <= '9';
+    }
+
+    /** the break opportunities of `points`, in order; the last one is at the end */
+    static def breaks(points: _int64[]) : list<line_break_point> {
+        result := new list<line_break_point>();
+        n : _int64 = sizeof(points);
+        for(i : _int64 = 1; i < n; i++) {
+            prev : _int64 = points[i - 1];
+            cur : _int64 = points[i];
+            if(prev == 10 || prev == 0x2028 || prev == 0x2029 || prev == 0x85) {
+                result.add(new line_break_point(i, true));
+                continue;
+            }
+            if(prev == 13) {
+                if(cur != 10) {
+                    result.add(new line_break_point(i, true));
+                }
+                continue;
+            }
+            if(cur == 32 || cur == 10 || cur == 13) {
+                continue;
+            }
+            if(closes(cur)) {
+                continue;
+            }
+            if(prev == 32) {
+                result.add(new line_break_point(i, false));
+            } else if(break_after(prev)) {
+                result.add(new line_break_point(i, false));
+            } else if(prev == '-' || prev == '/') {
+                if(!is_digit(cur) && cur != '-') {
+                    result.add(new line_break_point(i, false));
+                }
+            }
+        }
+        last_required : bool = n > 0 && (points[n - 1] == 10 || points[n - 1] == 13 || points[n - 1] == 0x2028 || points[n - 1] == 0x2029);
+        result.add(new line_break_point(n, last_required));
+        return result;
+    }
+}
+
+/**
+ * Breaks a text into lines that fit a width and hands each line to the canvas, moving to the next
+ * column or page when the room runs out. A port of pdfkit's LineWrapper: the same decisions about where
+ * a line ends, in the same 32-bit arithmetic, so the same text wraps the same way.
+ *
+ *     w := new pdf_line_wrapper(canvas, options);
+ *     w.on_line = { text, options, wrapper, continues -> ... };
+ *     w.wrap("A long paragraph ...", options);
+ *
+ * What it does with each line: the first line of a paragraph is indented (`indent`), the last line of a
+ * justified paragraph is set left, a word wider than the line is cut, a soft hyphen at a line's end
+ * becomes a hyphen, an `ellipsis` ends a text cut off by its `height`. `continued` texts go on from
+ * where the one before ended.
+ */
+class pdf_line_wrapper {
+    canvas : pdf_canvas;
+    horizontal_scaling : decimal = 100;
+    indent : decimal = 0;
+    indent_all_lines : bool = false;
+    character_spacing : decimal = 0;
+    word_spacing : decimal = 0;
+    columns : _int64 = 1;
+    column_gap : decimal = 18;
+    line_width : decimal = 0;
+    space_left : decimal = 0;
+    start_x : decimal = 0;
+    start_y : decimal = 0;
+    column : _int64 = 1;
+    ellipsis : string? = null;
+    break_at_whitespace_only : bool = false;
+    continued_x : decimal = 0;
+    indent_applied : bool = false;
+    /** the height given, or -1 for none (the text goes on to a new page) */
+    height : decimal = 0 - 1;
+    max_y : decimal = 0;
+    last_line : bool = false;
+    /** called with each line: the text, the options, this wrapper, and whether the next fragment continues the line */
+    on_line : (string, text_options, pdf_line_wrapper?, bool)() = { t: string, o: text_options, w: pdf_line_wrapper?, c: bool -> };
+    /** called when the text moves to a new page / column (the test of the port counts them) */
+    page_breaks : _int64 = 0;
+    column_breaks : _int64 = 0;
+    /** what runs after the next line, in order (the indent taken back, the alignment restored) */
+    private after_line : list<()()> = new list<()()>();
+    private static const soft_hyphen : string = "­";
+    private static const hyphen : string = "-";
+
+    pdf_line_wrapper(canvas: pdf_canvas, options: text_options) {
+        self->canvas = canvas;
+        horizontal_scaling = options.horizontal_scaling_or_100();
+        indent = options.indent_or_zero() * horizontal_scaling / 100;
+        indent_all_lines = options.indent_all();
+        character_spacing = options.character_spacing_or_zero() * horizontal_scaling / 100;
+        word_spacing = options.word_spacing_or_zero() * horizontal_scaling / 100;
+        columns = options.column_count();
+        if(columns < 1) {
+            columns = 1;
+        }
+        column_gap = options.column_gap_or_default() * horizontal_scaling / 100;
+        line_width = (options.width_or(0) * horizontal_scaling / 100 - column_gap * (columns - 1)) / columns;
+        space_left = line_width;
+        start_x = canvas.x;
+        start_y = canvas.y;
+        column = 1;
+        ellipsis = options.ellipsis_set;
+        break_at_whitespace_only = options.line_break_or_words() == line_breaking.whitespace;
+        continued_x = 0;
+        indent_applied = false;
+        if(options.height_set != null) {
+            height = options.height_set!!;
+            max_y = pdf_number.float32(start_y + height);
+        } else {
+            max_y = pdf_number.float32(canvas.page().max_y());
+        }
+    }
+
+    /** the first line of a paragraph: the indent (or the continuation offset) is applied, and taken back after the line */
+    private def first_line(options: text_options) {
+        continuation : decimal = continued_x;
+        this_indent : decimal = indent;
+        if(continuation != 0) {
+            this_indent = continuation;
+        }
+        if(continuation != 0 || !indent_applied) {
+            canvas.x = canvas.x + this_indent;
+            line_width = line_width - this_indent;
+            indent_applied = true;
+        }
+        if(options.indent_all()) {
+            if(continuation != 0) {
+                after_line.add({ -> canvas.x = canvas.x - continuation; line_width = line_width + continuation; });
+            }
+            return;
+        }
+        after_line.add({ ->
+            canvas.x = canvas.x - this_indent;
+            line_width = line_width + this_indent;
+            indent_applied = false;
+            if(options.is_continued() && continued_x == 0) {
+                continued_x = indent;
+            }
+            if(!options.is_continued()) {
+                continued_x = 0;
+            }
+        });
+    }
+
+    /** the last line of a paragraph: justified text is set left, the paragraph gap follows */
+    private def last_line_of(options: text_options) {
+        align : text_align? = options.align_set;
+        if(align != null && align!! == text_align.justify) {
+            options.align_set = text_align.left;
+        }
+        last_line = true;
+        after_line.add({ ->
+            canvas.y = canvas.y + options.paragraph_gap_or_zero();
+            options.align_set = align;
+            last_line = false;
+        });
+    }
+
+    /** the width of a word with the character and word spacing, in 32-bit float */
+    def word_width(word: string) : decimal {
+        return pdf_number.float32(canvas.text_layout.width_of(word, measuring_options()) + character_spacing + word_spacing);
+    }
+
+    private measuring : text_options? = null;
+
+    /** the options the wrapper measures with: its own character spacing and scaling */
+    private def measuring_options() : text_options {
+        if(measuring == null) {
+            measuring = new text_options();
+        }
+        measuring!!.character_spacing_set = character_spacing;
+        measuring!!.horizontal_scaling_set = horizontal_scaling;
+        return measuring!!;
+    }
+
+    private def can_fit(word: string, w: decimal) : bool {
+        if(!word.ends_with(soft_hyphen)) {
+            return w <= space_left;
+        }
+        return w - word_width(soft_hyphen) + word_width(hyphen) <= space_left;
+    }
+
+    private static def is_whitespace_break(points: _int64[], bk: line_break_point) : bool {
+        if(bk.required || bk.position >= sizeof(points)) {
+            return true;
+        }
+        p : _int64 = points[bk.position - 1];
+        return pdf_chars.is_space(p) || p == 0xAD || p == 0x200B;
+    }
+
+    /** each word of `text` with its width and the break after it; `fn` returns false to stop */
+    private def each_word(text: string, fn: (string, decimal, line_break_point, line_break_point?)(bool)) {
+        points := pdf_chars.code_points(text);
+        breaks := line_breaker.breaks(points);
+        last : line_break_point? = null;
+        widths := new dictionary<string, decimal>();
+        continued_line_width : decimal = 0 - 1;
+        if(continued_x != 0) {
+            continued_line_width = line_width;
+        }
+        for(b : _int64 = 0; b < breaks.size(); b++) {
+            bk := breaks.at(b);
+            if(break_at_whitespace_only && !is_whitespace_break(points, bk)) {
+                continue;
+            }
+            from : _int64 = 0;
+            if(last != null) {
+                from = last!!.position;
+            }
+            word : string = pdf_chars.text_of(points, from, bk.position);
+            w : decimal = 0;
+            known := widths.at(word);
+            if(known != null) {
+                w = known!!;
+            } else {
+                w = word_width(word);
+                widths.put(word, w);
+            }
+            go_on : bool = true;
+            whole_width : decimal = line_width;
+            if(continued_line_width >= 0) {
+                whole_width = continued_line_width;
+            }
+            if(w > whole_width) {
+                // the word is longer than the whole line: chop it up
+                lbk : line_break_point? = last;
+                word_points := pdf_chars.code_points(word);
+                while(sizeof(word_points) > 0) {
+                    l : _int64 = 0;
+                    might_grow : bool = false;
+                    if(w > space_left) {
+                        l = max(0, ceil(space_left / (w / sizeof(word_points))));
+                        if(l > sizeof(word_points)) {
+                            l = sizeof(word_points);
+                        }
+                        w = word_width(pdf_chars.text_of(word_points, 0, l));
+                        might_grow = w <= space_left && l < sizeof(word_points);
+                    } else {
+                        l = sizeof(word_points);
+                    }
+                    must_shrink : bool = w > space_left && l > 0;
+                    while(must_shrink || might_grow) {
+                        if(must_shrink) {
+                            l = l - 1;
+                            w = word_width(pdf_chars.text_of(word_points, 0, l));
+                            must_shrink = w > space_left && l > 0;
+                        } else {
+                            l = l + 1;
+                            w = word_width(pdf_chars.text_of(word_points, 0, l));
+                            must_shrink = w > space_left && l > 0;
+                            might_grow = w <= space_left && l < sizeof(word_points);
+                        }
+                    }
+                    if(l == 0 && space_left == line_width) {
+                        l = 1;
+                    }
+                    fbk := new line_break_point(bk.position, bk.required || l < sizeof(word_points));
+                    go_on = fn(pdf_chars.text_of(word_points, 0, l), w, fbk, lbk);
+                    lbk = new line_break_point(0, false);
+                    rest := new _int64[sizeof(word_points) - l];
+                    for(k : _int64 = 0; k < sizeof(rest); k++) {
+                        rest[k] = word_points[l + k];
+                    }
+                    word_points = rest;
+                    w = word_width(pdf_chars.text_of(word_points));
+                    if(!go_on) {
+                        break;
+                    }
+                }
+            } else {
+                go_on = fn(word, w, bk, last);
+            }
+            if(!go_on) {
+                break;
+            }
+            last = bk;
+        }
+    }
+
+    private buffer : string = "";
+    private text_width : decimal = 0;
+    private wc : _int64 = 0;
+    private lc : _int64 = 0;
+    private continue_y : decimal = 0;
+    private wrap_options : text_options = new text_options();
+
+    private def emit_line(continues: bool) {
+        wrap_options.text_width = text_width;
+        wrap_options.word_count = wc;
+        wrap_options.line_width = line_width;
+        continue_y = canvas.y;
+        on_line(buffer, wrap_options, self, continues);
+        pending := after_line;
+        after_line = new list<()()>();
+        for(i : _int64 = 0; i < pending.size(); i++) {
+            pending.at(i)();
+        }
+        lc++;
+    }
+
+    /** true when a line of height `lh` still fits; otherwise moves to the next section, false when there is none */
+    private def continue_if_full(lh: decimal) : bool {
+        if(pdf_number.float32(canvas.y + lh) <= max_y) {
+            return true;
+        }
+        if(!next_section()) {
+            return false;
+        }
+        return true;
+    }
+
+    /** wraps `text` and hands each line to `on_line` */
+    def wrap(text: string, options: text_options) {
+        wrap_options = options;
+        horizontal_scaling = options.horizontal_scaling_or_100();
+        if(options.indent_set != null) {
+            indent = options.indent_set!! * horizontal_scaling / 100;
+        }
+        if(options.character_spacing_set != null) {
+            character_spacing = options.character_spacing_set!! * horizontal_scaling / 100;
+        }
+        if(options.word_spacing_set != null) {
+            word_spacing = options.word_spacing_set!! * horizontal_scaling / 100;
+        }
+        if(options.ellipsis_set != null) {
+            ellipsis = options.ellipsis_set;
+        }
+        if(options.line_break_set != null) {
+            break_at_whitespace_only = options.line_break_set!! == line_breaking.whitespace;
+        }
+        // make sure we're actually on the page, and that the first line is never alone at the bottom (orphans)
+        next_y : decimal = canvas.y + canvas.current_line_height(true);
+        if(canvas.y > max_y || next_y > max_y) {
+            next_section();
+        }
+        buffer = "";
+        text_width = 0;
+        wc = 0;
+        lc = 0;
+        continue_y = canvas.y;
+        kern_boundaries : bool = word_spacing == 0 && options.align_or_left() != text_align.justify;
+        kern_scale : decimal = canvas.text_size * horizontal_scaling / 100000;
+        previous_word := new string[] { "" };
+        each_word(text, { word: string, w: decimal, bk: line_break_point, last: line_break_point? -> (bool)
+            if(last == null || last!!.required) {
+                first_line(options);
+                space_left = line_width;
+            }
+            // keep w independent of its neighbour: a word that wraps starts the next line at its original width
+            joined_width : decimal = w;
+            if(kern_boundaries && buffer != "" && word != "") {
+                kern : decimal = canvas.current_font.boundary_kerning(previous_word[0], word);
+                if(kern != 0) {
+                    joined_width = pdf_number.float32(w + kern * kern_scale);
+                }
+            }
+            previous_word[0] = word;
+            fits : bool = can_fit(word, joined_width);
+            if(!fits && !kern_boundaries && word_spacing == 0 && buffer != "" && word != "") {
+                measured : decimal = word_width(buffer + word) - text_width;
+                if(can_fit(word, measured)) {
+                    joined_width = measured;
+                    fits = true;
+                }
+            }
+            if(fits) {
+                buffer = buffer + word;
+                text_width = text_width + joined_width;
+                wc++;
+            }
+            if(bk.required || !fits) {
+                lh : decimal = canvas.current_line_height(true);
+                if(height >= 0 && ellipsis != null && pdf_number.float32(canvas.y + lh * 2) > max_y && column >= columns) {
+                    buffer = pdf_chars.trim_end(buffer);
+                    text_width = word_width(buffer + ellipsis!!);
+                    while(buffer != "" && text_width > line_width) {
+                        pts := pdf_chars.code_points(buffer);
+                        buffer = pdf_chars.trim_end(pdf_chars.text_of(pts, 0, sizeof(pts) - 1));
+                        text_width = word_width(buffer + ellipsis!!);
+                    }
+                    if(text_width <= line_width) {
+                        buffer = buffer + ellipsis!!;
+                    }
+                    text_width = word_width(buffer);
+                }
+                if(bk.required) {
+                    if(joined_width > space_left) {
+                        emit_line(false);
+                        // the last word goes on a line of its own, which must fit too
+                        if(!continue_if_full(lh)) {
+                            wc = 0;
+                            buffer = "";
+                            return false;
+                        }
+                        buffer = word;
+                        text_width = w;
+                        wc = 1;
+                    }
+                    last_line_of(options);
+                }
+                // a soft hyphen at the end becomes a visible hyphen
+                if(buffer.ends_with(soft_hyphen)) {
+                    pts := pdf_chars.code_points(buffer);
+                    buffer = pdf_chars.text_of(pts, 0, sizeof(pts) - 1) + hyphen;
+                    space_left = space_left - word_width(hyphen);
+                }
+                emit_line(false);
+                if(!continue_if_full(lh)) {
+                    wc = 0;
+                    buffer = "";
+                    return false;
+                }
+                if(bk.required) {
+                    space_left = line_width;
+                    buffer = "";
+                    text_width = 0;
+                    wc = 0;
+                    return true;
+                }
+                space_left = line_width - w;
+                buffer = word;
+                text_width = w;
+                wc = 1;
+                return true;
+            }
+            space_left = space_left - joined_width;
+            return true;
+        });
+        if(wc > 0) {
+            last_line_of(options);
+            emit_line(options.is_continued());
+        }
+        if(options.is_continued()) {
+            if(lc > 1) {
+                continued_x = 0;
+            }
+            continued_x = continued_x + options.text_width;
+            canvas.y = continue_y;
+        } else {
+            canvas.x = start_x;
+        }
+    }
+
+    /** the next column, or the next page; false when the height is used up */
+    def next_section() : bool {
+        column++;
+        if(column > columns) {
+            if(height >= 0) {
+                return false;
+            }
+            old_margin : decimal = canvas.page().margins.left;
+            canvas.document.continue_on_new_page();
+            if(start_x == old_margin) {
+                start_x = canvas.page().margins.left;
+            }
+            column = 1;
+            start_y = canvas.page().margins.top;
+            max_y = pdf_number.float32(canvas.page().max_y());
+            if(indent_all_lines) {
+                if(indent_applied) {
+                    if(continued_x != 0) {
+                        canvas.x = canvas.x + continued_x;
+                    } else {
+                        canvas.x = canvas.x + indent;
+                    }
+                }
+            } else {
+                canvas.x = start_x;
+            }
+            if(canvas.fill_color_set != null) {
+                if(canvas.fill_opacity_set >= 0) {
+                    canvas.fill_color(canvas.fill_color_set!!, canvas.fill_opacity_set);
+                } else {
+                    canvas.fill_color(canvas.fill_color_set!!);
+                }
+            }
+            page_breaks++;
+        } else {
+            canvas.x = canvas.x + line_width + column_gap;
+            canvas.y = start_y;
+            column_breaks++;
+        }
+        return true;
+    }
+}

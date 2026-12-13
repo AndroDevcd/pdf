@@ -1,0 +1,56 @@
+mod pdf;
+
+import ( std.io )
+
+/**
+ * PDF files written from Sharp: pages, text in the 14 standard fonts (measured and wrapped), lines
+ * and shapes, PNG and JPEG images, links and the document's information. A port of pdfkit (MIT,
+ * github.com/foliojs/pdfkit). Writes PDF 1.7; reads nothing.
+ *
+ *     pdf.document {
+ *         title("Invoice 42"); author("Sharp")
+ *         page {
+ *             text("Invoice 42").at(72, 720).font(helvetica_bold, 18)
+ *             text(long_text).at(72, 680).width(468).align(justify).font(times, 11)
+ *             line(72, 660, 540, 660).width(0.5).stroke(grey)
+ *             rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0))
+ *             image(new file("logo.png")).at(400, 700).width(120)
+ *             link("https://example.org").at(72, 100).width(200).height(14)
+ *         }
+ *         page(a4).margins(50) { text("Second page, A4") }
+ *     }.save(new file("invoice.pdf"));
+ *
+ *     bytes := pdf.document { page { text("Hello") } }.to_bytes();
+ *
+ * The words of a document and a page (title, page, text, line, rect, image, link, ...) are described
+ * in pdf_elements; the fonts in standard_font, colours in pdf_color, paper sizes in paper.
+ * Coordinates are points with the origin at the bottom left, as PDF has it; `from_top()` in the
+ * document block switches to pdfkit's top-left origin. For drawing operator by operator there is
+ * pdf_document.canvas.
+ *
+ * Java's analogues are iText and Apache PDFBox, Go's gofpdf, Python's ReportLab and fpdf2.
+ *
+ * Everything is static.
+ */
+class pdf {
+    /** a document described by the block; `save(file)` or `to_bytes()` on the result writes it */
+    static def document(block: ()()) : pdf_document {
+        return new pdf_document().build(block);
+    }
+
+    /** an empty document for the canvas functions, no block */
+    static def document() : pdf_document {
+        return new pdf_document();
+    }
+
+    /** the width of `text` in a standard font at `size` points, as it is measured for wrapping */
+    static def width_of(text: string, font: standard_font, size: decimal) : decimal {
+        return afm_font.of(font).width_of(text, size);
+    }
+
+    /** the height of a line in a standard font at `size`: ascender to descender plus the font's line gap */
+    static def line_height(font: standard_font, size: decimal) : decimal {
+        m := afm_font.of(font);
+        return (m.ascender + m.line_gap - m.descender) / 1000 * size;
+    }
+}

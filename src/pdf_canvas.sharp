@@ -1,0 +1,821 @@
+mod pdf;
+
+import ( std.io, std.math )
+
+/** how the end of a stroked line is drawn */
+enum line_cap {
+    butt = 0,
+    round_cap = 1,
+    square = 2
+}
+
+/** how two stroked segments meet */
+enum line_join {
+    miter = 0,
+    round_join = 1,
+    bevel = 2
+}
+
+/** a transformation matrix kept on the save() stack (a class, as a list of arrays stops the compiler's generators) */
+class saved_matrix {
+    values : decimal[];
+
+    saved_matrix(values: decimal[]) {
+        self->values = values;
+    }
+}
+
+/**
+ * The drawing operators of a document, written into the current page's content stream: paths, colours,
+ * transformations, text (through pdf_text_layout), images and link annotations. A port of pdfkit's
+ * vector, color, images and annotations mixins. `document.canvas` is the one canvas of a document;
+ * every call returns the canvas, so calls chain.
+ *
+ *     c := document.canvas;
+ *     c.move_to(72, 72).line_to(300, 72).line_width(2).stroke(pdf_color.parse("red"));
+ *     c.rect(72, 100, 200, 50).fill_color(pdf_color.rgb(0.9, 0.95, 1)).fill();
+ *     c.rounded_rect(72, 200, 100, 80, 12).fill_and_stroke();
+ *     c.save().rotate(45, 100, 100).rect(100, 100, 50, 50).stroke().restore();
+ *     c.font(standard_font.times, 11).text("A paragraph that wraps inside the margins.");
+ *     c.image(pdf_image.of_file(new file("logo.png")), 400, 72, new image_options().width(120));
+ *     c.link(72, 500, 200, 14, "https://example.org");
+ *
+ * Coordinates are pdfkit's: the origin is the top left corner of the page and y grows downward.
+ * The page's content stream begins with `1 0 0 -1 0 height cm` so that PDF sees the same picture.
+ */
+class pdf_canvas {
+    document : pdf_document;
+    /** where the next text goes: left edge and top of the line */
+    x : decimal = 0;
+    y : decimal = 0;
+    /** the current transformation matrix (a b c d e f) */
+    ctm : decimal[] = new decimal[] { 1, 0, 0, 1, 0, 0 };
+    ctm_stack : list<saved_matrix> = new list<saved_matrix>();
+    /** the current font */
+    excuse current_font : pdf_font;
+    /** the font size in points */
+    text_size : decimal = 12;
+    /** room added below every line of text */
+    line_gap : decimal = 0;
+    /** the fill colour last set, put back on a new page; null when none was set */
+    fill_color_set : pdf_color? = null;
+    fill_opacity_set : decimal = 0 - 1;
+    /** text layout: wrapping, alignment, decorations */
+    excuse text_layout : pdf_text_layout;
+
+    pdf_canvas(document: pdf_document) {
+        self->document = document;
+        text_layout = new pdf_text_layout(self);
+    }
+
+    /** the page drawn on */
+    def page() : pdf_page {
+        return document.current_page();
+    }
+
+    /** one line of the content stream */
+    def add_content(data: string) : self {
+        page().write(data);
+        return self;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* graphics state                                                      */
+    /* ------------------------------------------------------------------ */
+
+    /** saves the graphics state (`q`) and remembers the transformation */
+    def save() : self {
+        copy := new decimal[6];
+        for(i : _int64 = 0; i < 6; i++) {
+            copy[i] = ctm[i];
+        }
+        ctm_stack.add(new saved_matrix(copy));
+        return add_content("q");
+    }
+
+    /** restores the graphics state (`Q`) */
+    def restore() : self {
+        if(ctm_stack.size() > 0) {
+            ctm = ctm_stack.pop_last().values;
+        } else {
+            ctm = new decimal[] { 1, 0, 0, 1, 0, 0 };
+        }
+        return add_content("Q");
+    }
+
+    def close_path() : self {
+        return add_content("h");
+    }
+
+    def line_width(w: decimal) : self {
+        return add_content(pdf_number.text(w) + " w");
+    }
+
+    def cap(style: line_cap) : self {
+        return add_content("" + style.ordinal + " J");
+    }
+
+    def join(style: line_join) : self {
+        return add_content("" + style.ordinal + " j");
+    }
+
+    def miter_limit(m: decimal) : self {
+        return add_content(pdf_number.text(m) + " M");
+    }
+
+    /** a dash pattern: `length` on, `length` off */
+    def dash(length: decimal) : self {
+        return dash(new decimal[] { length, length }, 0, "dash(" + io_strings.number_to_string(length) + ")");
+    }
+
+    /** `length` on, `space` off, starting `phase` points into the pattern */
+    def dash(length: decimal, space: decimal, phase: decimal) : self {
+        return dash(new decimal[] { length, space }, phase, "dash(" + io_strings.number_to_string(length) + ", " + io_strings.number_to_string(space) + ")");
+    }
+
+    /** a dash pattern of your own: on, off, on, off ... */
+    def dash(lengths: decimal[], phase: decimal) : self {
+        text := new char_buffer(32);
+        text.append("dash([");
+        for(i : _int64 = 0; i < sizeof(lengths); i++) {
+            if(i > 0) {
+                text.append_char(',');
+            }
+            text.append(io_strings.number_to_string(lengths[i]));
+        }
+        text.append("])");
+        return dash(lengths, phase, text.build());
+    }
+
+    private def dash(lengths: decimal[], phase: decimal, call: string) : self {
+        for(i : _int64 = 0; i < sizeof(lengths); i++) {
+            if(!(lengths[i] > 0) || !is_finite(lengths[i])) {
+                throw new pdf_exception(call + " invalid, lengths must be numeric and greater than zero");
+            }
+        }
+        if(sizeof(lengths) == 0) {
+            throw new pdf_exception(call + " invalid, lengths must be numeric and greater than zero");
+        }
+        out := new char_buffer(32);
+        out.append_char('[');
+        for(i : _int64 = 0; i < sizeof(lengths); i++) {
+            if(i > 0) {
+                out.append_char(' ');
+            }
+            out.append(pdf_number.text(lengths[i]));
+        }
+        out.append("] ");
+        out.append(pdf_number.text(phase));
+        out.append(" d");
+        return add_content(out.build());
+    }
+
+    /** solid lines again */
+    def undash() : self {
+        return add_content("[] 0 d");
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* paths                                                               */
+    /* ------------------------------------------------------------------ */
+
+    def move_to(x: decimal, y: decimal) : self {
+        return add_content(pdf_number.text(x) + " " + pdf_number.text(y) + " m");
+    }
+
+    def line_to(x: decimal, y: decimal) : self {
+        return add_content(pdf_number.text(x) + " " + pdf_number.text(y) + " l");
+    }
+
+    /** a cubic Bezier curve to (x, y) with two control points */
+    def bezier_curve_to(cp1x: decimal, cp1y: decimal, cp2x: decimal, cp2y: decimal, x: decimal, y: decimal) : self {
+        return add_content(pdf_number.text(cp1x) + " " + pdf_number.text(cp1y) + " " + pdf_number.text(cp2x) + " " + pdf_number.text(cp2y)
+            + " " + pdf_number.text(x) + " " + pdf_number.text(y) + " c");
+    }
+
+    /** a quadratic curve to (x, y) with one control point */
+    def quadratic_curve_to(cpx: decimal, cpy: decimal, x: decimal, y: decimal) : self {
+        return add_content(pdf_number.text(cpx) + " " + pdf_number.text(cpy) + " " + pdf_number.text(x) + " " + pdf_number.text(y) + " v");
+    }
+
+    def rect(x: decimal, y: decimal, w: decimal, h: decimal) : self {
+        return add_content(pdf_number.text(x) + " " + pdf_number.text(y) + " " + pdf_number.text(w) + " " + pdf_number.text(h) + " re");
+    }
+
+    /** the constant that makes a quarter circle out of a Bezier curve */
+    static const kappa : decimal = 0.5522847498307936;
+
+    /** a rectangle with every corner rounded by `radius` */
+    def rounded_rect(x: decimal, y: decimal, w: decimal, h: decimal, radius: decimal) : self {
+        return rounded_rect(x, y, w, h, radius, radius, radius, radius);
+    }
+
+    /** a rectangle with a radius per corner, in CSS order: top left, top right, bottom right, bottom left */
+    def rounded_rect(x: decimal, y: decimal, w: decimal, h: decimal, top_left: decimal, top_right: decimal, bottom_right: decimal, bottom_left: decimal) : self {
+        limit : decimal = min(0.5 * w, 0.5 * h);
+        r_tl : decimal = max(0, min(top_left, limit));
+        r_tr : decimal = max(0, min(top_right, limit));
+        r_br : decimal = max(0, min(bottom_right, limit));
+        r_bl : decimal = max(0, min(bottom_left, limit));
+        cp_tr : decimal = r_tr * (1.0 - kappa);
+        cp_br : decimal = r_br * (1.0 - kappa);
+        cp_bl : decimal = r_bl * (1.0 - kappa);
+        cp_tl : decimal = r_tl * (1.0 - kappa);
+        move_to(x + r_tl, y);
+        line_to(x + w - r_tr, y);
+        if(r_tr > 0) {
+            bezier_curve_to(x + w - cp_tr, y, x + w, y + cp_tr, x + w, y + r_tr);
+        }
+        line_to(x + w, y + h - r_br);
+        if(r_br > 0) {
+            bezier_curve_to(x + w, y + h - cp_br, x + w - cp_br, y + h, x + w - r_br, y + h);
+        }
+        line_to(x + r_bl, y + h);
+        if(r_bl > 0) {
+            bezier_curve_to(x + cp_bl, y + h, x, y + h - cp_bl, x, y + h - r_bl);
+        }
+        line_to(x, y + r_tl);
+        if(r_tl > 0) {
+            bezier_curve_to(x, y + cp_tl, x + cp_tl, y, x + r_tl, y);
+        }
+        return close_path();
+    }
+
+    /** an ellipse around (x, y) with the radii r1 (horizontal) and r2 (vertical) */
+    def ellipse(x: decimal, y: decimal, r1: decimal, r2: decimal) : self {
+        x = x - r1;
+        y = y - r2;
+        ox : decimal = r1 * kappa;
+        oy : decimal = r2 * kappa;
+        xe : decimal = x + r1 * 2;
+        ye : decimal = y + r2 * 2;
+        xm : decimal = x + r1;
+        ym : decimal = y + r2;
+        move_to(x, ym);
+        bezier_curve_to(x, ym - oy, xm - ox, y, xm, y);
+        bezier_curve_to(xm + ox, y, xe, ym - oy, xe, ym);
+        bezier_curve_to(xe, ym + oy, xm + ox, ye, xm, ye);
+        bezier_curve_to(xm - ox, ye, x, ym + oy, x, ym);
+        return close_path();
+    }
+
+    def circle(x: decimal, y: decimal, radius: decimal) : self {
+        return ellipse(x, y, radius, radius);
+    }
+
+    /** an arc of a circle from `start_angle` to `end_angle` (radians), clockwise unless `anticlockwise` */
+    def arc(x: decimal, y: decimal, radius: decimal, start_angle: decimal, end_angle: decimal, anticlockwise: bool) : self {
+        two_pi : decimal = 2.0 * PI;
+        half_pi : decimal = 0.5 * PI;
+        delta : decimal = end_angle - start_angle;
+        if(abs(delta) > two_pi) {
+            delta = two_pi;
+        } else if(delta != 0 && anticlockwise != (delta < 0)) {
+            dir : decimal = 1;
+            if(anticlockwise) {
+                dir = 0 - 1;
+            }
+            delta = dir * two_pi + delta;
+        }
+        segments : decimal = ceil(abs(delta) / half_pi);
+        seg_angle : decimal = delta / segments;
+        handle : decimal = (seg_angle / half_pi) * kappa * radius;
+        angle : decimal = start_angle;
+        dcx : decimal = 0 - sin(angle) * handle;
+        dcy : decimal = cos(angle) * handle;
+        ax : decimal = x + cos(angle) * radius;
+        ay : decimal = y + sin(angle) * radius;
+        move_to(ax, ay);
+        for(i : decimal = 0; i < segments; i++) {
+            cp1x : decimal = ax + dcx;
+            cp1y : decimal = ay + dcy;
+            angle = angle + seg_angle;
+            ax = x + cos(angle) * radius;
+            ay = y + sin(angle) * radius;
+            dcx = 0 - sin(angle) * handle;
+            dcy = cos(angle) * handle;
+            bezier_curve_to(cp1x, cp1y, ax - dcx, ay - dcy, ax, ay);
+        }
+        return self;
+    }
+
+    /** a closed polygon through the points (x, y, x, y, ...) */
+    def polygon(points: decimal[]) : self {
+        if(sizeof(points) >= 2) {
+            move_to(points[0], points[1]);
+        }
+        for(i : _int64 = 2; i + 1 < sizeof(points); i += 2) {
+            line_to(points[i], points[i + 1]);
+        }
+        return close_path();
+    }
+
+    /** an SVG path (`M 10 10 L 50 50 Q ... Z`) */
+    def path(svg: string) : self {
+        pdf_svg_path.apply(self, svg);
+        return self;
+    }
+
+    private static def winding(even_odd: bool) : string {
+        if(even_odd) {
+            return "*";
+        }
+        return "";
+    }
+
+    /** fills the path with the current fill colour (nonzero winding) */
+    def fill() : self {
+        return add_content("f");
+    }
+
+    def fill(color: pdf_color) : self {
+        fill_color(color);
+        return fill();
+    }
+
+    /** fills with the even-odd rule */
+    def fill_even_odd() : self {
+        return add_content("f*");
+    }
+
+    def stroke() : self {
+        return add_content("S");
+    }
+
+    def stroke(color: pdf_color) : self {
+        stroke_color(color);
+        return stroke();
+    }
+
+    def fill_and_stroke() : self {
+        return add_content("B");
+    }
+
+    def fill_and_stroke(fill: pdf_color, stroke: pdf_color) : self {
+        fill_color(fill);
+        stroke_color(stroke);
+        return add_content("B");
+    }
+
+    def fill_and_stroke_even_odd() : self {
+        return add_content("B*");
+    }
+
+    /** the path becomes the clipping region (nonzero winding) */
+    def clip() : self {
+        return add_content("W n");
+    }
+
+    def clip_even_odd() : self {
+        return add_content("W* n");
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* transformations                                                     */
+    /* ------------------------------------------------------------------ */
+
+    /** multiplies the current matrix by (a b c d e f) and writes `cm`; the identity is ignored */
+    def transform(m11: decimal, m12: decimal, m21: decimal, m22: decimal, dx: decimal, dy: decimal) : self {
+        if(m11 == 1 && m12 == 0 && m21 == 0 && m22 == 1 && dx == 0 && dy == 0) {
+            return self;
+        }
+        m0 : decimal = ctm[0]; m1 : decimal = ctm[1]; m2 : decimal = ctm[2]; m3 : decimal = ctm[3]; m4 : decimal = ctm[4]; m5 : decimal = ctm[5];
+        ctm[0] = m0 * m11 + m2 * m12;
+        ctm[1] = m1 * m11 + m3 * m12;
+        ctm[2] = m0 * m21 + m2 * m22;
+        ctm[3] = m1 * m21 + m3 * m22;
+        ctm[4] = m0 * dx + m2 * dy + m4;
+        ctm[5] = m1 * dx + m3 * dy + m5;
+        return add_content(pdf_number.text(m11) + " " + pdf_number.text(m12) + " " + pdf_number.text(m21) + " " + pdf_number.text(m22)
+            + " " + pdf_number.text(dx) + " " + pdf_number.text(dy) + " cm");
+    }
+
+    def translate(x: decimal, y: decimal) : self {
+        return transform(1, 0, 0, 1, x, y);
+    }
+
+    /** turns by `angle` degrees around the origin */
+    def rotate(angle: decimal) : self {
+        return rotate(angle, 0, 0);
+    }
+
+    /** turns by `angle` degrees around (ox, oy) */
+    def rotate(angle: decimal, ox: decimal, oy: decimal) : self {
+        rad : decimal = angle * PI / 180;
+        c : decimal = cos(rad);
+        s : decimal = sin(rad);
+        x1 : decimal = ox * c - oy * s;
+        y1 : decimal = ox * s + oy * c;
+        return transform(c, s, 0 - s, c, ox - x1, oy - y1);
+    }
+
+    def scale(factor: decimal) : self {
+        return scale(factor, factor, 0, 0);
+    }
+
+    /** scales by `fx`, `fy` around (ox, oy) */
+    def scale(fx: decimal, fy: decimal, ox: decimal, oy: decimal) : self {
+        return transform(fx, 0, 0, fy, ox - fx * ox, oy - fy * oy);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* colours                                                             */
+    /* ------------------------------------------------------------------ */
+
+    private def set_color(color: pdf_color, stroking: bool) {
+        if(stroking) {
+            add_content("/" + color.space() + " CS");
+            add_content(color.operands() + " SCN");
+        } else {
+            add_content("/" + color.space() + " cs");
+            add_content(color.operands() + " scn");
+        }
+    }
+
+    /** the colour paths are filled and text is drawn with */
+    def fill_color(color: pdf_color) : self {
+        set_color(color, false);
+        fill_color_set = color;
+        fill_opacity_set = 0 - 1;
+        return self;
+    }
+
+    /** the fill colour with an opacity (0 clear to 1 solid) */
+    def fill_color(color: pdf_color, opacity: decimal) : self {
+        set_color(color, false);
+        fill_opacity(opacity);
+        fill_color_set = color;
+        fill_opacity_set = opacity;
+        return self;
+    }
+
+    def stroke_color(color: pdf_color) : self {
+        set_color(color, true);
+        return self;
+    }
+
+    def stroke_color(color: pdf_color, opacity: decimal) : self {
+        set_color(color, true);
+        stroke_opacity(opacity);
+        return self;
+    }
+
+    /** the opacity of fills and strokes alike */
+    def opacity(value: decimal) : self {
+        return do_opacity(value, value);
+    }
+
+    def fill_opacity(value: decimal) : self {
+        return do_opacity(value, 0 - 1);
+    }
+
+    def stroke_opacity(value: decimal) : self {
+        return do_opacity(0 - 1, value);
+    }
+
+    /** a graphics state with the opacities (-1 for one not set), shared by every use of the same values */
+    def do_opacity(fill: decimal, stroke: decimal) : self {
+        if(fill < 0 && stroke < 0) {
+            return self;
+        }
+        if(fill >= 0) {
+            fill = max(0, min(1, fill));
+        }
+        if(stroke >= 0) {
+            stroke = max(0, min(1, stroke));
+        }
+        state := document.opacity_state(fill, stroke);
+        name : string = document.opacity_name(fill, stroke);
+        page().ext_gstates().put_ref(name, state);
+        return add_content("/" + name + " gs");
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* fonts and text                                                      */
+    /* ------------------------------------------------------------------ */
+
+    /** the font text is drawn with from now on */
+    def font(which: standard_font) : self {
+        current_font = document.font_of(which);
+        return self;
+    }
+
+    def font(which: standard_font, size: decimal) : self {
+        font(which);
+        return font_size(size);
+    }
+
+    def font_size(size: decimal) : self {
+        text_size = size;
+        return self;
+    }
+
+    /** the height of a line in the current font: ascender to descender, with the font's gap when asked */
+    def current_line_height(include_gap: bool) : decimal {
+        return current_font.line_height(text_size, include_gap);
+    }
+
+    /** room below each line of text from now on */
+    def set_line_gap(gap: decimal) : self {
+        line_gap = gap;
+        return self;
+    }
+
+    /** moves the text position down by `lines` lines */
+    def move_down(lines: decimal) : self {
+        y = y + current_line_height(true) * lines + line_gap;
+        return self;
+    }
+
+    def move_up(lines: decimal) : self {
+        y = y - current_line_height(true) * lines - line_gap;
+        return self;
+    }
+
+    /** the width of `text` in the current font and size */
+    def width_of(text: string) : decimal {
+        return text_layout.width_of(text, new text_options());
+    }
+
+    /** the width with the options' character spacing and horizontal scaling */
+    def width_of(text: string, options: text_options) : decimal {
+        return text_layout.width_of(text, options);
+    }
+
+    /** text at the current position, wrapped inside the right margin, moving the position down */
+    def text(text: string) : self {
+        text_layout.text(text, new text_options());
+        return self;
+    }
+
+    def text(text: string, options: text_options) : self {
+        text_layout.text(text, options);
+        return self;
+    }
+
+    /** text with its top left corner at (x, y) */
+    def text_at(text: string, x: decimal, y: decimal) : self {
+        text_layout.text_at(text, x, y, new text_options());
+        return self;
+    }
+
+    def text_at(text: string, x: decimal, y: decimal, options: text_options) : self {
+        text_layout.text_at(text, x, y, options);
+        return self;
+    }
+
+    /** the height `text` takes with `options`, without drawing it */
+    def height_of(text: string, options: text_options) : decimal {
+        return text_layout.height_of(text, options);
+    }
+
+    /** the box `text` would be drawn in at (x, y) */
+    def bounds_of(text: string, x: decimal, y: decimal, options: text_options) : text_bounds {
+        return text_layout.bounds_of(text, x, y, options);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* images                                                              */
+    /* ------------------------------------------------------------------ */
+
+    /** an image with its top left corner at the current position; the position moves below it */
+    def image(source: pdf_image) : self {
+        return place_image(source, x, y, new image_options(), true);
+    }
+
+    def image(source: pdf_image, options: image_options) : self {
+        return place_image(source, x, y, options, true);
+    }
+
+    /** an image with its top left corner at (x, y) */
+    def image(source: pdf_image, x: decimal, y: decimal) : self {
+        return place_image(source, x, y, new image_options(), false);
+    }
+
+    def image(source: pdf_image, x: decimal, y: decimal, options: image_options) : self {
+        return place_image(source, x, y, options, false);
+    }
+
+    /** the size an image is drawn at with `options`: width, height, and the box width and height for fit / cover */
+    static def image_size(source: pdf_image, options: image_options) : decimal[] {
+        width : decimal = source.width;
+        height : decimal = source.height;
+        if(!options.ignore_orientation && source.orientation > 4) {
+            swap : decimal = width;
+            width = height;
+            height = swap;
+        }
+        w : decimal = width;
+        h : decimal = height;
+        if(options.width_set > 0) {
+            w = options.width_set;
+        }
+        if(options.height_set > 0) {
+            h = options.height_set;
+        }
+        bw : decimal = 0;
+        bh : decimal = 0;
+        if(options.width_set > 0 && options.height_set <= 0) {
+            wp : decimal = w / width;
+            w = width * wp;
+            h = height * wp;
+        } else if(options.height_set > 0 && options.width_set <= 0) {
+            hp : decimal = h / height;
+            w = width * hp;
+            h = height * hp;
+        } else if(options.scale_set > 0) {
+            w = width * options.scale_set;
+            h = height * options.scale_set;
+        } else if(options.fit_box != null || options.scale_down_box != null) {
+            box : decimal[] = options.fit_box ?: options.scale_down_box!!;
+            bw = box[0];
+            bh = box[1];
+            bp : decimal = bw / bh;
+            ip : decimal = width / height;
+            if(options.fit_box == null && width <= bw && height <= bh) {
+                w = width;
+                h = height;
+            } else if(ip > bp) {
+                w = bw;
+                h = bw / ip;
+            } else {
+                h = bh;
+                w = bh * ip;
+            }
+        } else if(options.cover_box != null) {
+            bw = options.cover_box!![0];
+            bh = options.cover_box!![1];
+            bp : decimal = bw / bh;
+            ip : decimal = width / height;
+            if(ip > bp) {
+                h = bh;
+                w = bh * ip;
+            } else {
+                w = bw;
+                h = bw / ip;
+            }
+        }
+        return new decimal[] { w, h, bw, bh };
+    }
+
+    private def place_image(source: pdf_image, x: decimal, y: decimal, options: image_options, in_flow: bool) : self {
+        if(source.xobject == null) {
+            source.embed(document);
+        }
+        if(!page().xobjects().has(source.label)) {
+            page().xobjects().put_ref(source.label, source.xobject!!);
+        }
+        size : decimal[] = image_size(source, options);
+        w : decimal = size[0];
+        h : decimal = size[1];
+        bw : decimal = size[2];
+        bh : decimal = size[3];
+        if(options.fit_box != null || options.scale_down_box != null || options.cover_box != null) {
+            if(options.align_set == image_align.center) {
+                x = x + bw / 2 - w / 2;
+            } else if(options.align_set == image_align.right) {
+                x = x + bw - w;
+            }
+            if(options.valign_set == image_valign.center) {
+                y = y + bh / 2 - h / 2;
+            } else if(options.valign_set == image_valign.bottom) {
+                y = y + bh - h;
+            }
+        }
+        rotate_angle : decimal = 0;
+        x_t : decimal = x;
+        y_t : decimal = y;
+        h_t : decimal = h;
+        w_t : decimal = w;
+        origin_x : decimal = x;
+        origin_y : decimal = y;
+        orientation : _int64 = source.orientation;
+        if(options.ignore_orientation) {
+            orientation = 1;
+        }
+        if(orientation == 2) {
+            w_t = 0 - w; h_t = 0 - h; x_t = x_t + w; y_t = y_t + h;
+        } else if(orientation == 3) {
+            h_t = 0 - h; x_t = x_t - w; rotate_angle = 180;
+        } else if(orientation == 4) {
+            // flipped vertically: the default transform already flips
+        } else if(orientation == 5) {
+            w_t = h; h_t = w; y_t = y_t - h_t; rotate_angle = 90;
+        } else if(orientation == 6) {
+            w_t = h; h_t = 0 - w; rotate_angle = 90;
+        } else if(orientation == 7) {
+            h_t = 0 - w; w_t = 0 - h; x_t = x_t + h; rotate_angle = 90;
+        } else if(orientation == 8) {
+            w_t = h; h_t = 0 - w; x_t = x_t - h; y_t = y_t + w; rotate_angle = 0 - 90;
+        } else {
+            h_t = 0 - h;
+            y_t = y_t + h;
+        }
+        if(options.link_set != null) {
+            link(x, y, w, h, options.link_set!!);
+        }
+        if(options.go_to_set != null) {
+            go_to(x, y, w, h, options.go_to_set!!);
+        }
+        if(options.destination_set != null) {
+            document.add_named_destination(options.destination_set!!, x, y);
+        }
+        if(in_flow) {
+            self->y = self->y + h;
+        }
+        save();
+        if(options.opacity_set >= 0) {
+            do_opacity(options.opacity_set, 0 - 1);
+        }
+        if(options.flip_h) {
+            transform(0 - 1, 0, 0, 1, 2 * x + w, 0);
+        }
+        if(options.flip_v) {
+            transform(1, 0, 0, 0 - 1, 0, 2 * y + h);
+        }
+        if(rotate_angle != 0) {
+            rotate(rotate_angle, origin_x, origin_y);
+        }
+        transform(w_t, 0, 0, h_t, x_t, y_t);
+        add_content("/" + source.label + " Do");
+        restore();
+        return self;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* annotations                                                         */
+    /* ------------------------------------------------------------------ */
+
+    /** the rectangle (x, y, w, h) in default user space under the current transformation: llx lly urx ury */
+    def convert_rect(x: decimal, y: decimal, w: decimal, h: decimal) : decimal[] {
+        m0 : decimal = ctm[0]; m1 : decimal = ctm[1]; m2 : decimal = ctm[2]; m3 : decimal = ctm[3]; m4 : decimal = ctm[4]; m5 : decimal = ctm[5];
+        ox : decimal = m0 * x + m2 * y + m4;
+        oy : decimal = m1 * x + m3 * y + m5;
+        wx : decimal = m0 * w;
+        wy : decimal = m1 * w;
+        hx : decimal = m2 * h;
+        hy : decimal = m3 * h;
+        return new decimal[] {
+            ox + min(wx, 0) + min(hx, 0),
+            oy + min(wy, 0) + min(hy, 0),
+            ox + max(wx, 0) + max(hx, 0),
+            oy + max(wy, 0) + max(hy, 0)
+        };
+    }
+
+    /** an annotation of any kind: `entries` holds Subtype and the rest; Rect, Border and the flags are filled in */
+    def annotate(x: decimal, y: decimal, w: decimal, h: decimal, entries: pdf_value) : pdf_object {
+        entries.put_name("Type", "Annot");
+        entries.put("Rect", pdf_value.numbers(convert_rect(x, y, w, h)));
+        entries.put("Border", pdf_value.numbers(0, 0, 0));
+        subtype : string = "";
+        if(entries.has("Subtype")) {
+            subtype = entries.member("Subtype")!!.text;
+        }
+        if(subtype == "Link" && !entries.has("F")) {
+            entries.put_number("F", 4);
+        }
+        if(subtype != "Link" && !entries.has("C")) {
+            entries.put("C", pdf_value.numbers(0, 0, 0));
+        }
+        made := document.add_object(entries);
+        page().annotations().add_ref(made);
+        made.end();
+        return made;
+    }
+
+    /** a link to a URL over the rectangle */
+    def link(x: decimal, y: decimal, w: decimal, h: decimal, url: string) : self {
+        action := document.add_object(pdf_value.dict().put_name("S", "URI").put_text("URI", url));
+        action.end();
+        annotate(x, y, w, h, pdf_value.dict().put_name("Subtype", "Link").put_ref("A", action));
+        return self;
+    }
+
+    /** a link to page `index` (from 0; the page must exist already) */
+    def link_to_page(x: decimal, y: decimal, w: decimal, h: decimal, index: _int64) : self {
+        if(index < 0 || index >= document.pages.size()) {
+            throw new pdf_exception("The document has no page " + index);
+        }
+        action := document.add_object(pdf_value.dict().put_name("S", "GoTo")
+            .put("D", pdf_value.array().add_ref(document.pages.at(index).dictionary).add_name("XYZ").add_null().add_null().add_null()));
+        action.end();
+        annotate(x, y, w, h, pdf_value.dict().put_name("Subtype", "Link").put_ref("A", action));
+        return self;
+    }
+
+    /** a link to a named destination */
+    def go_to(x: decimal, y: decimal, w: decimal, h: decimal, name: string) : self {
+        action := document.add_object(pdf_value.dict().put_name("S", "GoTo").put_text("D", name));
+        action.end();
+        annotate(x, y, w, h, pdf_value.dict().put_name("Subtype", "Link").put_ref("A", action));
+        return self;
+    }
+
+    /** a sticky note with `contents` */
+    def note(x: decimal, y: decimal, w: decimal, h: decimal, contents: string) : self {
+        annotate(x, y, w, h, pdf_value.dict().put_name("Subtype", "Text").put_text("Contents", contents).put_name("Name", "Comment")
+            .put("C", pdf_value.numbers(243.0 / 255, 223.0 / 255, 92.0 / 255)));
+        return self;
+    }
+}

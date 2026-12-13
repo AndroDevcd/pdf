@@ -1,0 +1,891 @@
+mod pdf;
+
+import ( std.io, std.math, std.compress, std.time, std.data )
+
+/**
+ * Thrown for a request the writer cannot carry out: an image that is not a PNG or a JPEG, a dash
+ * length of zero, a link to a page the document does not have, a page block outside a document.
+ */
+class pdf_exception base exception {
+    public pdf_exception(message: string) -> base(message) {
+    }
+}
+
+/**
+ * The characters of a text as Unicode code points. Sharp strings are UTF-8 bytes; the PDF writer
+ * needs characters: one byte of WinAnsi per character, UTF-16 for strings that leave ASCII, and the
+ * places where a line may break.
+ *
+ *     points := pdf_chars.code_points("café");      // [99, 97, 102, 233]
+ *     pdf_chars.text_of(points, 0, 3)                      // "caf"
+ */
+class pdf_chars {
+    /** the code points of `text`; a damaged UTF-8 sequence counts byte by byte */
+    static def code_points(text: string) : _int64[] {
+        d : _int8[] = text.data!!;
+        n : _int64 = sizeof(d);
+        points := new _int64[n];
+        count : _int64 = 0;
+        i : _int64 = 0;
+        while(i < n) {
+            b : _int64 = d[i] & 255;
+            if(b < 128) {
+                points[count++] = b;
+                i++;
+            } else if(b >= 0xC0 && b < 0xE0 && i + 1 < n) {
+                points[count++] = ((b & 0x1F) << 6) | (d[i + 1] & 0x3F);
+                i += 2;
+            } else if(b >= 0xE0 && b < 0xF0 && i + 2 < n) {
+                points[count++] = ((b & 0x0F) << 12) | ((d[i + 1] & 0x3F) << 6) | (d[i + 2] & 0x3F);
+                i += 3;
+            } else if(b >= 0xF0 && i + 3 < n) {
+                points[count++] = ((b & 0x07) << 18) | ((d[i + 1] & 0x3F) << 12) | ((d[i + 2] & 0x3F) << 6) | (d[i + 3] & 0x3F);
+                i += 4;
+            } else {
+                points[count++] = b;
+                i++;
+            }
+        }
+        if(count == n) {
+            return points;
+        }
+        exact := new _int64[count];
+        for(k : _int64 = 0; k < count; k++) {
+            exact[k] = points[k];
+        }
+        return exact;
+    }
+
+    /** one code point appended to `out` as UTF-8 */
+    static def append_point(out: char_buffer, point: _int64) {
+        if(point < 0x80) {
+            out.append_char(point);
+        } else if(point < 0x800) {
+            out.append_char(0xC0 | (point >> 6));
+            out.append_char(0x80 | (point & 0x3F));
+        } else if(point < 0x10000) {
+            out.append_char(0xE0 | (point >> 12));
+            out.append_char(0x80 | ((point >> 6) & 0x3F));
+            out.append_char(0x80 | (point & 0x3F));
+        } else {
+            out.append_char(0xF0 | (point >> 18));
+            out.append_char(0x80 | ((point >> 12) & 0x3F));
+            out.append_char(0x80 | ((point >> 6) & 0x3F));
+            out.append_char(0x80 | (point & 0x3F));
+        }
+    }
+
+    /** the text of points[from .. to - 1] */
+    static def text_of(points: _int64[], from: _int64, to: _int64) : string {
+        if(to <= from) {
+            return "";
+        }
+        out := new char_buffer((to - from) * 2);
+        for(i : _int64 = from; i < to; i++) {
+            append_point(out, points[i]);
+        }
+        return out.build();
+    }
+
+    /** the text of all of `points` */
+    static def text_of(points: _int64[]) : string {
+        return text_of(points, 0, sizeof(points));
+    }
+
+    /** true for what JavaScript's `\s` matches: the ASCII blanks, the no-break spaces, the line and paragraph separators */
+    static def is_space(point: _int64) : bool {
+        if(point == 32 || (point >= 9 && point <= 13)) {
+            return true;
+        }
+        if(point < 128) {
+            return false;
+        }
+        return point == 0xA0 || point == 0x1680 || (point >= 0x2000 && point <= 0x200A) || point == 0x2028 || point == 0x2029
+            || point == 0x202F || point == 0x205F || point == 0x3000 || point == 0xFEFF;
+    }
+
+    /** true when the text has a character outside ASCII */
+    static def has_unicode(text: string) : bool {
+        d : _int8[] = text.data!!;
+        for(i : _int64 = 0; i < sizeof(d); i++) {
+            if(d[i] < 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** `text` without the blanks at its end (JavaScript's trimEnd) */
+    static def trim_end(text: string) : string {
+        points := code_points(text);
+        end : _int64 = sizeof(points);
+        while(end > 0 && is_space(points[end - 1])) {
+            end--;
+        }
+        if(end == sizeof(points)) {
+            return text;
+        }
+        return text_of(points, 0, end);
+    }
+
+    /** `text` without the blanks at both ends (JavaScript's trim) */
+    static def trim(text: string) : string {
+        points := code_points(text);
+        end : _int64 = sizeof(points);
+        start : _int64 = 0;
+        while(end > 0 && is_space(points[end - 1])) {
+            end--;
+        }
+        while(start < end && is_space(points[start])) {
+            start++;
+        }
+        return text_of(points, start, end);
+    }
+
+    /** the words of `text`: what `text.trim().split(/\s+/)` gives (an empty text gives one empty word, as in JavaScript) */
+    static def words(text: string) : list<string> {
+        result := new list<string>();
+        points := code_points(trim(text));
+        n : _int64 = sizeof(points);
+        if(n == 0) {
+            result.add("");
+            return result;
+        }
+        start : _int64 = 0;
+        i : _int64 = 0;
+        while(i < n) {
+            if(is_space(points[i])) {
+                result.add(text_of(points, start, i));
+                while(i < n && is_space(points[i])) {
+                    i++;
+                }
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        result.add(text_of(points, start, n));
+        return result;
+    }
+
+    /** `text` without any blank (`text.replace(/\s+/g, '')`) */
+    static def without_spaces(text: string) : string {
+        points := code_points(text);
+        out := new char_buffer(sizeof(points) * 2);
+        for(i : _int64 = 0; i < sizeof(points); i++) {
+            if(!is_space(points[i])) {
+                append_point(out, points[i]);
+            }
+        }
+        return out.build();
+    }
+
+    /** `text` with runs of two or more blanks (but line ends) made one space: what `wordSpacing` does to the text */
+    static def collapse_spaces(text: string) : string {
+        points := code_points(text);
+        n : _int64 = sizeof(points);
+        out := new char_buffer(n * 2);
+        i : _int64 = 0;
+        while(i < n) {
+            if(is_space(points[i]) && points[i] != 10 && i + 1 < n && is_space(points[i + 1]) && points[i + 1] != 10) {
+                while(i < n && is_space(points[i]) && points[i] != 10) {
+                    i++;
+                }
+                out.append_char(' ');
+            } else {
+                append_point(out, points[i]);
+                i++;
+            }
+        }
+        return out.build();
+    }
+
+    /** `text` without its line feeds */
+    static def without_line_feeds(text: string) : string {
+        d : _int8[] = text.data!!;
+        has : bool = false;
+        for(i : _int64 = 0; i < sizeof(d); i++) {
+            if(d[i] == 10) {
+                has = true;
+            }
+        }
+        if(!has) {
+            return text;
+        }
+        out := new char_buffer(sizeof(d));
+        for(i : _int64 = 0; i < sizeof(d); i++) {
+            if(d[i] != 10) {
+                out.append_char(d[i]);
+            }
+        }
+        return out.build();
+    }
+
+    /** true when the text ends with a blank */
+    static def ends_with_space(text: string) : bool {
+        points := code_points(text);
+        return sizeof(points) > 0 && is_space(points[sizeof(points) - 1]);
+    }
+
+    /** the number of characters (code points) of `text`: what JavaScript's `length` counts, but for characters above U+FFFF */
+    static def length(text: string) : _int64 {
+        return sizeof(code_points(text));
+    }
+}
+
+/**
+ * How numbers are written into a PDF, the way pdfkit writes them.
+ *
+ *     pdf_number.text(763.3839999)      // "763.384": rounded to six decimals, shortest text, no "-0"
+ *     pdf_number.float32(0.1)            // the largest 32-bit float at or below 0.1 (the line wrapper measures in these)
+ */
+class pdf_number {
+    /** the number rounded to six decimals, as short text ("12", "0.5"). Throws pdf_exception beyond 1e21. */
+    static def text(n: decimal) : string {
+        if(n > 0 - 1e21 && n < 1e21) {
+            rounded : decimal = floor(n * 1000000 + 0.5) / 1000000;
+            if(rounded == 0) {
+                return "0";
+            }
+            return io_strings.number_to_string(rounded);
+        }
+        throw new pdf_exception("unsupported number: " + n);
+    }
+
+    /** the 32-bit float nearest to `n` (JavaScript's Math.fround) */
+    static def float32_nearest(n: decimal) : decimal {
+        below : decimal = float32(n);
+        if(below == n || n == 0 || !is_finite(n)) {
+            return below;
+        }
+        a : decimal = abs(n);
+        e : decimal = floor(log2(a));
+        while(pow(2, e) > a) {
+            e = e - 1;
+        }
+        while(pow(2, e + 1) <= a) {
+            e = e + 1;
+        }
+        above : decimal = below + pow(2, e - 23);
+        if(above - n < n - below) {
+            return above;
+        }
+        return below;
+    }
+
+    /** the number rounded to six decimals */
+    static def rounded(n: decimal) : decimal {
+        r : decimal = floor(n * 1000000 + 0.5) / 1000000;
+        if(r == 0) {
+            return 0;
+        }
+        return r;
+    }
+
+    /**
+     * The largest number a 32-bit float can hold that is not above `n` (ISO 32000-1 Annex C.2: PDF numbers are
+     * 32-bit). Zero, NaN and the infinities are given back as they are.
+     */
+    static def float32(n: decimal) : decimal {
+        if(n == 0 || n != n || !is_finite(n)) {
+            return n;
+        }
+        a : decimal = abs(n);
+        e : decimal = floor(log2(a));
+        while(pow(2, e) > a) {
+            e = e - 1;
+        }
+        while(pow(2, e + 1) <= a) {
+            e = e + 1;
+        }
+        ulp : decimal = pow(2, e - 23);
+        return floor(n / ulp) * ulp;
+    }
+}
+
+/**
+ * One value of the PDF object language: null, a boolean, a number, a name (`/Type`), a text string
+ * (`(Hello)`), bytes (`<6d6f>`), an array, a dictionary (keys in the order they were put), a reference
+ * to an indirect object (`4 0 R`), a date, or a name tree. pdf_writer turns it into text.
+ *
+ *     page := pdf_value.dict().put_name("Type", "Page").put("MediaBox", pdf_value.numbers(0, 0, 612, 792));
+ *     pdf_writer.text_of(page)      // "<<\n/Type /Page\n/MediaBox [0 0 612 792]\n>>"
+ *
+ * A dictionary member put twice keeps its place and takes the new value. `null_value()` is PDF's `null`;
+ * a member that is not there is left out.
+ */
+class pdf_value {
+    static const kind_null : _int64 = 0;
+    static const kind_bool : _int64 = 1;
+    static const kind_number : _int64 = 2;
+    static const kind_name : _int64 = 3;
+    static const kind_text : _int64 = 4;
+    static const kind_bytes : _int64 = 5;
+    static const kind_array : _int64 = 6;
+    static const kind_dict : _int64 = 7;
+    static const kind_ref : _int64 = 8;
+    static const kind_date : _int64 = 9;
+    static const kind_tree : _int64 = 10;
+
+    kind : _int64 = 0;
+    number : decimal = 0;
+    text : string = "";
+    flag : bool = false;
+    bytes : _int8[]? = null;
+    items : list<pdf_value> = new list<pdf_value>();
+    keys : list<string> = new list<string>();
+    members : dictionary<string, pdf_value> = new dictionary<string, pdf_value>();
+    ref : pdf_object? = null;
+    date : offset_date_time? = null;
+    tree : pdf_name_tree? = null;
+
+    pdf_value(kind: _int64) {
+        self->kind = kind;
+    }
+
+    /** PDF's null */
+    static def null_value() : pdf_value {
+        return new pdf_value(kind_null);
+    }
+
+    static def of_bool(flag: bool) : pdf_value {
+        made := new pdf_value(kind_bool);
+        made.flag = flag;
+        return made;
+    }
+
+    static def of_number(n: decimal) : pdf_value {
+        made := new pdf_value(kind_number);
+        made.number = n;
+        return made;
+    }
+
+    /** a name: written `/name`, with the characters a name cannot hold escaped as `#xx` */
+    static def of_name(name: string) : pdf_value {
+        made := new pdf_value(kind_name);
+        made.text = name;
+        return made;
+    }
+
+    /** a text string: `(text)`, in UTF-16 with a byte order mark when it leaves ASCII */
+    static def of_text(text: string) : pdf_value {
+        made := new pdf_value(kind_text);
+        made.text = text;
+        return made;
+    }
+
+    /** bytes as a hex string `<...>` */
+    static def of_bytes(bytes: _int8[]) : pdf_value {
+        made := new pdf_value(kind_bytes);
+        made.bytes = bytes;
+        return made;
+    }
+
+    /** a reference to an indirect object: `id 0 R` */
+    static def of_ref(target: pdf_object) : pdf_value {
+        made := new pdf_value(kind_ref);
+        made.ref = target;
+        return made;
+    }
+
+    /** a date, written `(D:YYYYMMDDHHmmSSZ)` in UTC */
+    static def of_date(moment: offset_date_time) : pdf_value {
+        made := new pdf_value(kind_date);
+        made.date = moment;
+        return made;
+    }
+
+    static def of_tree(tree: pdf_name_tree) : pdf_value {
+        made := new pdf_value(kind_tree);
+        made.tree = tree;
+        return made;
+    }
+
+    static def array() : pdf_value {
+        return new pdf_value(kind_array);
+    }
+
+    /** an array of numbers */
+    static def numbers(a: decimal, b: decimal) : pdf_value {
+        return array().add_number(a).add_number(b);
+    }
+
+    static def numbers(a: decimal, b: decimal, c: decimal) : pdf_value {
+        return array().add_number(a).add_number(b).add_number(c);
+    }
+
+    static def numbers(a: decimal, b: decimal, c: decimal, d: decimal) : pdf_value {
+        return array().add_number(a).add_number(b).add_number(c).add_number(d);
+    }
+
+    static def numbers(values: decimal[]) : pdf_value {
+        made := array();
+        for(i : _int64 = 0; i < sizeof(values); i++) {
+            made.add_number(values[i]);
+        }
+        return made;
+    }
+
+    /** an array of names */
+    static def names(values: string[]) : pdf_value {
+        made := array();
+        for(i : _int64 = 0; i < sizeof(values); i++) {
+            made.add_name(values[i]);
+        }
+        return made;
+    }
+
+    static def dict() : pdf_value {
+        return new pdf_value(kind_dict);
+    }
+
+    def is_null() : bool { return kind == kind_null; }
+    def is_dict() : bool { return kind == kind_dict; }
+    def is_array() : bool { return kind == kind_array; }
+    def is_ref() : bool { return kind == kind_ref; }
+    def is_number() : bool { return kind == kind_number; }
+
+    /** the next element of this array */
+    def add(value: pdf_value) : self {
+        items.add(value);
+        return self;
+    }
+
+    def add_number(n: decimal) : self {
+        return add(of_number(n));
+    }
+
+    def add_name(name: string) : self {
+        return add(of_name(name));
+    }
+
+    def add_ref(target: pdf_object) : self {
+        return add(of_ref(target));
+    }
+
+    def add_null() : self {
+        return add(null_value());
+    }
+
+    /** the member `key` of this dictionary; an existing member keeps its place */
+    def put(key: string, value: pdf_value) : self {
+        if(!members.contains_key(key)) {
+            keys.add(key);
+        }
+        members.put(key, value);
+        return self;
+    }
+
+    def put_name(key: string, name: string) : self {
+        return put(key, of_name(name));
+    }
+
+    def put_number(key: string, n: decimal) : self {
+        return put(key, of_number(n));
+    }
+
+    def put_text(key: string, text: string) : self {
+        return put(key, of_text(text));
+    }
+
+    def put_ref(key: string, target: pdf_object) : self {
+        return put(key, of_ref(target));
+    }
+
+    def put_bool(key: string, flag: bool) : self {
+        return put(key, of_bool(flag));
+    }
+
+    /** the member `key`, or null when the dictionary has none */
+    def member(key: string) : pdf_value? {
+        return members.at(key);
+    }
+
+    def has(key: string) : bool {
+        return members.contains_key(key);
+    }
+
+    /** takes the member `key` out */
+    def remove(key: string) : self {
+        if(members.contains_key(key)) {
+            members.remove(key);
+            keys.remove(key);
+        }
+        return self;
+    }
+
+    /** the number of elements of an array, members of a dictionary */
+    def size() : _int64 {
+        if(kind == kind_array) {
+            return items.size();
+        }
+        return keys.size();
+    }
+
+    /** element `index` of this array */
+    def at(index: _int64) : pdf_value {
+        return items.at(index);
+    }
+
+    /** the member `key` as a dictionary, made when it is not there yet */
+    def dict_member(key: string) : pdf_value {
+        found := members.at(key);
+        if(found == null) {
+            made := dict();
+            put(key, made);
+            return made;
+        }
+        return found!!;
+    }
+
+    /** the member `key` as an array, made when it is not there yet */
+    def array_member(key: string) : pdf_value {
+        found := members.at(key);
+        if(found == null) {
+            made := array();
+            put(key, made);
+            return made;
+        }
+        return found!!;
+    }
+
+    /** the value as PDF text */
+    override def to_string() : string? {
+        return pdf_writer.text_of(self);
+    }
+}
+
+/**
+ * Writes pdf_values as the text of the PDF object language, the way pdfkit's PDFObject.convert does:
+ * numbers rounded to six decimals, strings escaped and in UTF-16 when they leave ASCII, dictionaries
+ * one member per line.
+ *
+ *     pdf_writer.text_of(pdf_value.of_name("Type"))                  // "/Type"
+ *     pdf_writer.text_of(pdf_value.of_text("a(b)"))                  // "(a\(b\))"
+ *     pdf_writer.text_of(pdf_value.numbers(1, 2.5))                  // "[1 2.5]"
+ *     pdf_writer.escape_name("PANTONE 295 C")                        // "PANTONE#20295#20C"
+ */
+class pdf_writer {
+    /** the text of `value` */
+    static def text_of(value: pdf_value) : string {
+        out := new char_buffer(64);
+        write(out, value);
+        return out.build();
+    }
+
+    /** appends the text of `value` to `out` */
+    static def write(out: char_buffer, value: pdf_value) {
+        k : _int64 = value.kind;
+        if(k == pdf_value.kind_null) {
+            out.append("null");
+        } else if(k == pdf_value.kind_bool) {
+            if(value.flag) {
+                out.append("true");
+            } else {
+                out.append("false");
+            }
+        } else if(k == pdf_value.kind_number) {
+            out.append(pdf_number.text(value.number));
+        } else if(k == pdf_value.kind_name) {
+            out.append_char('/');
+            out.append(escape_name(value.text));
+        } else if(k == pdf_value.kind_text) {
+            write_text(out, value.text);
+        } else if(k == pdf_value.kind_bytes) {
+            out.append_char('<');
+            out.append(hex.encode_bytes(value.bytes));
+            out.append_char('>');
+        } else if(k == pdf_value.kind_ref) {
+            out.append(value.ref!!.reference());
+        } else if(k == pdf_value.kind_date) {
+            out.append_char('(');
+            out.append(date_text(value.date!!));
+            out.append_char(')');
+        } else if(k == pdf_value.kind_array) {
+            out.append_char('[');
+            for(i : _int64 = 0; i < value.items.size(); i++) {
+                if(i > 0) {
+                    out.append_char(' ');
+                }
+                write(out, value.items.at(i));
+            }
+            out.append_char(']');
+        } else if(k == pdf_value.kind_dict) {
+            out.append("<<");
+            for(i : _int64 = 0; i < value.keys.size(); i++) {
+                key : string = value.keys.at(i);
+                out.append_char('\n');
+                out.append_char('/');
+                out.append(key);
+                out.append_char(' ');
+                write(out, value.members[key]);
+            }
+            out.append("\n>>");
+        } else if(k == pdf_value.kind_tree) {
+            out.append(value.tree!!.text());
+        }
+    }
+
+    /** `D:YYYYMMDDHHmmSSZ` for the moment in UTC */
+    static def date_text(moment: offset_date_time) : string {
+        utc := moment.with_offset_same_instant(zone_offset.utc);
+        return "D:" + io_strings.pad_left(io_strings.int_to_string(utc.year()), 4, '0')
+            + io_strings.pad_left(io_strings.int_to_string(utc.month_value()), 2, '0')
+            + io_strings.pad_left(io_strings.int_to_string(utc.day()), 2, '0')
+            + io_strings.pad_left(io_strings.int_to_string(utc.hour()), 2, '0')
+            + io_strings.pad_left(io_strings.int_to_string(utc.minute()), 2, '0')
+            + io_strings.pad_left(io_strings.int_to_string(utc.second()), 2, '0') + "Z";
+    }
+
+    /** true when a byte may stand in a name as it is: not a delimiter, not a blank, not `#`, not a control character */
+    private static def safe_in_name(code: _int64) : bool {
+        if(code > 0x7f) {
+            return true;
+        }
+        return code > 0x20 && code != 0x7f && code != 0x23 && code != 0x25 && code != 0x28 && code != 0x29 && code != 0x2f
+            && code != 0x3c && code != 0x3e && code != 0x5b && code != 0x5d && code != 0x7b && code != 0x7d;
+    }
+
+    /** a name with its unsafe characters written `#XX` (the characters outside ASCII stay as they are) */
+    static def escape_name(name: string) : string {
+        d : _int8[] = name.data!!;
+        out := new char_buffer(sizeof(d) + 8);
+        for(i : _int64 = 0; i < sizeof(d); i++) {
+            code : _int64 = d[i] & 255;
+            if(safe_in_name(code)) {
+                out.append_char(code);
+            } else {
+                out.append_char('#');
+                out.append(io_strings.to_upper(io_strings.int_to_hex(code, 2)));
+            }
+        }
+        return out.build();
+    }
+
+    /** a text string in parentheses: Latin-1 bytes, or UTF-16BE with a byte order mark when a character is outside ASCII */
+    static def write_text(out: char_buffer, text: string) {
+        bytes : _int8[] = string_bytes(text);
+        out.append_char('(');
+        for(i : _int64 = 0; i < sizeof(bytes); i++) {
+            c : _int64 = bytes[i] & 255;
+            if(c == 10) { out.append("\\n"); }
+            else if(c == 13) { out.append("\\r"); }
+            else if(c == 9) { out.append("\\t"); }
+            else if(c == 8) { out.append("\\b"); }
+            else if(c == 12) { out.append("\\f"); }
+            else if(c == 92) { out.append("\\\\"); }
+            else if(c == 40) { out.append("\\("); }
+            else if(c == 41) { out.append("\\)"); }
+            else { out.append_char(c); }
+        }
+        out.append_char(')');
+    }
+
+    /** the bytes a text string holds before escaping: the characters as bytes, or UTF-16BE with FE FF in front when one is outside ASCII */
+    static def string_bytes(text: string) : _int8[] {
+        if(!pdf_chars.has_unicode(text)) {
+            return text.data!!;
+        }
+        points := pdf_chars.code_points(text);
+        out := new char_buffer(sizeof(points) * 2 + 2);
+        out.append_char(0xFE);
+        out.append_char(0xFF);
+        for(i : _int64 = 0; i < sizeof(points); i++) {
+            p : _int64 = points[i];
+            if(p >= 0x10000) {
+                p = p - 0x10000;
+                high : _int64 = 0xD800 + (p >> 10);
+                low : _int64 = 0xDC00 + (p & 0x3FF);
+                out.append_char(high >> 8);
+                out.append_char(high & 255);
+                out.append_char(low >> 8);
+                out.append_char(low & 255);
+            } else {
+                out.append_char(p >> 8);
+                out.append_char(p & 255);
+            }
+        }
+        return out.to_array() ?: new _int8[0];
+    }
+}
+
+/**
+ * An indirect object of the document: its number, its dictionary (or other value), and its stream when
+ * it has one. Made by pdf_document.add_object(); written when the document is finished.
+ *
+ *     content := document.add_object();
+ *     content.write_line("0 0 m 100 100 l S");          // a chunk of a stream, with a line end
+ *     content.write_bytes(image_bytes);                  // bytes as they are
+ *     reference := content.reference();                  // "4 0 R"
+ *
+ * A stream is compressed with FlateDecode (zlib) when the document compresses and the dictionary names
+ * no other filter; `Length` is set to what is written. `end()` says the object is complete, as pdfkit's
+ * PDFReference.end does; the document writes every object, ended or not.
+ */
+class pdf_object {
+    /** the object number, from 1 */
+    id : _int64 = 0;
+    /** the object's value: a dictionary unless `value` is set to something else */
+    data : pdf_value = pdf_value.dict();
+    /** whether the stream is deflated; false when `data` names a Filter at creation */
+    compress : bool = true;
+    /** the position of `id 0 obj` in the file once written */
+    offset : _int64 = 0;
+    /** true after end() */
+    ended : bool = false;
+    private buffer : char_buffer? = null;
+    private document : pdf_document;
+
+    pdf_object(document: pdf_document, id: _int64, data: pdf_value) {
+        self->document = document;
+        self->id = id;
+        self->data = data;
+        compress = document.compress && !(data.is_dict() && data.has("Filter"));
+    }
+
+    /** `id 0 R` */
+    def reference() : string {
+        return io_strings.int_to_string(id) + " 0 R";
+    }
+
+    /** a chunk of the stream, as bytes; the dictionary gets `Length` and the filter */
+    def write_bytes(chunk: _int8[]) : self {
+        if(buffer == null) {
+            buffer = new char_buffer(sizeof(chunk) + 64);
+        }
+        buffer!!.append_range(chunk, 0, sizeof(chunk));
+        if(!data.has("Length")) {
+            data.put_number("Length", 0);
+        }
+        data.put_number("Length", buffer!!.length());
+        if(compress) {
+            data.put_name("Filter", "FlateDecode");
+        }
+        return self;
+    }
+
+    /** a line of the stream: the text and a line end */
+    def write_line(text: string) : self {
+        if(buffer == null) {
+            buffer = new char_buffer(text.size() + 64);
+        }
+        buffer!!.append(text);
+        buffer!!.append_char('\n');
+        if(!data.has("Length")) {
+            data.put_number("Length", 0);
+        }
+        data.put_number("Length", buffer!!.length());
+        if(compress) {
+            data.put_name("Filter", "FlateDecode");
+        }
+        return self;
+    }
+
+    /** true when something was written to the stream */
+    def has_stream() : bool {
+        return buffer != null && buffer!!.length() > 0;
+    }
+
+    /** the bytes written so far, before compression */
+    def stream_bytes() : _int8[] {
+        if(buffer == null) {
+            return new _int8[0];
+        }
+        return buffer!!.to_array() ?: new _int8[0];
+    }
+
+    /** the stream as it goes into the file: deflated when `compress` */
+    def final_stream() : _int8[] {
+        raw : _int8[] = stream_bytes();
+        if(compress && sizeof(raw) > 0) {
+            return zlib.compress(raw);
+        }
+        return raw;
+    }
+
+    /** the object is complete */
+    def end() : self {
+        ended = true;
+        return self;
+    }
+
+    /** writes `chunk` and ends the object */
+    def end_with(chunk: _int8[]) : self {
+        write_bytes(chunk);
+        return end();
+    }
+
+    /** writes the object into `out` and records its offset */
+    def write_to(out: char_buffer) {
+        offset = out.length();
+        out.append(io_strings.int_to_string(id));
+        out.append(" 0 obj\n");
+        stream : _int8[] = new _int8[0];
+        if(has_stream()) {
+            stream = final_stream();
+            data.put_number("Length", sizeof(stream));
+        }
+        pdf_writer.write(out, data);
+        out.append_char('\n');
+        if(has_stream()) {
+            out.append("stream\n");
+            out.append_range(stream, 0, sizeof(stream));
+            out.append("\nendstream\n");
+        }
+        out.append("endobj\n");
+    }
+}
+
+/**
+ * A name tree (ISO 32000-1, 7.9.6): text keys in byte order with their values; the catalog's named
+ * destinations are kept in one.
+ *
+ *     tree := new pdf_name_tree();
+ *     tree.add("chapter1", destination);
+ *     tree.text()       // "<<\n  /Limits [(a) (z)]\n  /Names [\n    (chapter1) [...]\n]\n>>"
+ */
+class pdf_name_tree {
+    private items : dictionary<string, pdf_value> = new dictionary<string, pdf_value>();
+    /** whether `/Limits` is written (pdfkit leaves it out for embedded files) */
+    limits : bool = true;
+
+    def add(key: string, value: pdf_value) : self {
+        items.put(key, value);
+        return self;
+    }
+
+    def find(key: string) : pdf_value? {
+        return items.at(key);
+    }
+
+    def size() : _int64 {
+        return items.size();
+    }
+
+    /** the keys in byte order */
+    def sorted_keys() : list<string> {
+        keys := items.keys();
+        io_strings.sort(keys);
+        return keys;
+    }
+
+    /** the tree as a dictionary's text */
+    def text() : string {
+        keys := sorted_keys();
+        out := new char_buffer(64);
+        out.append("<<");
+        if(limits && keys.size() > 1) {
+            out.append("\n  /Limits ");
+            pdf_writer.write(out, pdf_value.array().add(pdf_value.of_text(keys.at(0))).add(pdf_value.of_text(keys.at(keys.size() - 1))));
+        }
+        out.append("\n  /Names [");
+        for(i : _int64 = 0; i < keys.size(); i++) {
+            out.append("\n    ");
+            pdf_writer.write(out, pdf_value.of_text(keys.at(i)));
+            out.append_char(' ');
+            pdf_writer.write(out, items[keys.at(i)]);
+        }
+        out.append("\n]\n>>");
+        return out.build();
+    }
+}

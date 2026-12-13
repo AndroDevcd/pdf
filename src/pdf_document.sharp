@@ -1,0 +1,556 @@
+mod pdf;
+
+import ( std.io, std.math, std.time, std.crypto, std.data )
+
+/**
+ * A PDF 1.7 document being written: its objects, pages, fonts, images and information, and the canvas
+ * the pages are drawn on. A port of pdfkit's PDFDocument. Most programs never touch it directly and
+ * write `pdf.document { ... }` instead; this is the class that block builds.
+ *
+ *     doc := new pdf_document();
+ *     doc.set_title("Report").set_author("Ada");
+ *     doc.add_page(new page_options());
+ *     doc.canvas.font(standard_font.helvetica, 12).text_at("Hello", 72, 72, new text_options());
+ *     doc.canvas.move_to(72, 100).line_to(300, 100).stroke();
+ *     bytes := doc.to_bytes();            // or doc.save(new file("out.pdf"))
+ *
+ * The canvas works the way pdfkit does: y grows downward from the top of the page (the page's content
+ * stream starts with a `cm` that flips PDF's coordinate system); the blocks of `pdf.document` turn
+ * PDF's bottom-left coordinates into that for you.
+ *
+ * Object numbers: 1 is the page tree, 2 the names dictionary, 3 the catalog, then every page takes
+ * three (content, resources, dictionary) in the order the pages are added; fonts, images, graphics
+ * states and annotations take numbers as they are first used; the information dictionary, its
+ * strings and the XMP metadata come last. Content streams are deflated unless `compress` is false.
+ *
+ * Java's analogues are iText and Apache PDFBox, Go's gofpdf, Python's ReportLab and fpdf2.
+ */
+class pdf_document {
+    /** the version written in the header */
+    version : string = "1.7";
+    /** whether streams are deflated (FlateDecode) */
+    compress : bool = true;
+    /** every indirect object, in number order */
+    objects : list<pdf_object> = new list<pdf_object>();
+    /** object 1: the page tree */
+    excuse pages_root : pdf_object;
+    /** object 2: the names dictionary (named destinations) */
+    excuse names : pdf_object;
+    /** object 3: the catalog */
+    excuse root : pdf_object;
+    /** the named destinations */
+    destinations : pdf_name_tree = new pdf_name_tree();
+    /** the pages, in order */
+    pages : list<pdf_page> = new list<pdf_page>();
+    /** the page being drawn on */
+    page : pdf_page? = null;
+    /** the drawing state and operators */
+    excuse canvas : pdf_canvas;
+    /** the information dictionary's members, in the order they are written */
+    info : pdf_value = pdf_value.dict();
+    /** when the document was made: the CreationDate */
+    created : offset_date_time;
+    /** what made the file: the Producer and Creator entries */
+    producer : string = "Sharp pdf";
+    /** the fonts used, by PostScript name */
+    fonts : dictionary<string, pdf_font> = new dictionary<string, pdf_font>();
+    private font_count : _int64 = 0;
+    /** graphics state objects by their opacity, so that one opacity is one object */
+    opacity_registry : dictionary<string, pdf_object> = new dictionary<string, pdf_object>();
+    opacity_names : dictionary<string, string> = new dictionary<string, string>();
+    private opacity_count : _int64 = 0;
+    /** images by the path they were read from, so a file used twice is embedded once */
+    image_registry : dictionary<string, pdf_image> = new dictionary<string, pdf_image>();
+    image_count : _int64 = 0;
+    /** XML appended to the XMP metadata besides the information */
+    extra_xmp : char_buffer = new char_buffer(16);
+    /** the options the next page is made with when none are given */
+    page_defaults : page_options = new page_options();
+    /** true after to_bytes(): nothing more can be added */
+    finished : bool = false;
+    /** the blocks' y runs from the top of the page (pdfkit's way) instead of from the bottom (PDF's) */
+    from_top : bool = false;
+    /** pages set up with `page(...)` whose block has not run: made as empty pages at the end */
+    pending_pages : list<pdf_page_builder> = new list<pdf_page_builder>();
+    /** the document whose `pdf.document { }` block is being written */
+    static open : pdf_document? = null;
+    private info_object : pdf_object? = null;
+    private metadata_object : pdf_object? = null;
+    private file_id : _int8[]? = null;
+
+    /** an empty document (no page yet) with Helvetica 12 as its font */
+    pdf_document() {
+        created = offset_date_time.now().with_offset_same_instant(zone_offset.utc);
+        pages_root = add_object(pdf_value.dict().put_name("Type", "Pages").put_number("Count", 0).put("Kids", pdf_value.array()));
+        names = add_object(pdf_value.dict().put("Dests", pdf_value.of_tree(destinations)));
+        root = add_object(pdf_value.dict().put_name("Type", "Catalog").put_ref("Pages", pages_root).put_ref("Names", names));
+        info.put_text("Producer", producer);
+        info.put_text("Creator", producer);
+        info.put("CreationDate", pdf_value.of_date(created));
+        canvas = new pdf_canvas(self);
+        canvas.font(standard_font.helvetica, 12);
+    }
+
+    /** the document whose block is open; throws outside `pdf.document { }` */
+    static def open_document() : pdf_document {
+        if(open == null) {
+            throw new pdf_exception("title(...), page { } and the other words of a document belong inside pdf.document { }");
+        }
+        return open!!;
+    }
+
+    /** runs `block` with this document open, so that the words of a document reach it */
+    def build(block: ()()) : self {
+        before : pdf_document? = open;
+        open = self;
+        block();
+        open = before;
+        realize_pending();
+        if(pages.size() == 0) {
+            add_page();
+        }
+        return self;
+    }
+
+    /** makes the pages set up before `builder` whose blocks never ran, so that pages keep their order */
+    def realize_pending_before(builder: pdf_page_builder) {
+        index : _int64 = 0 - 1;
+        for(i : _int64 = 0; i < pending_pages.size(); i++) {
+            if((pending_pages.at(i) as object) == (builder as object)) {
+                index = i;
+            }
+        }
+        for(k : _int64 = 0; k < index; k++) {
+            first := pending_pages.at(0);
+            pending_pages.remove_at(0);
+            first.render();
+        }
+    }
+
+    /** makes every page set up whose block never ran */
+    def realize_pending() {
+        while(pending_pages.size() > 0) {
+            first := pending_pages.at(0);
+            pending_pages.remove_at(0);
+            first.render();
+        }
+    }
+
+    /** an image read from a file, read once per path */
+    def image_of_file(source: file) : pdf_image {
+        key : string = source.to_string() ?: "";
+        found := image_registry.at(key);
+        if(found != null) {
+            return found!!;
+        }
+        made := pdf_image.of_file(source);
+        image_registry.put(key, made);
+        return made;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* objects                                                             */
+    /* ------------------------------------------------------------------ */
+
+    /** a new indirect object with an empty dictionary */
+    def add_object() : pdf_object {
+        return add_object(pdf_value.dict());
+    }
+
+    /** a new indirect object holding `data` */
+    def add_object(data: pdf_value) : pdf_object {
+        made := new pdf_object(self, objects.size() + 1, data);
+        objects.add(made);
+        return made;
+    }
+
+    /** the object with number `id` */
+    def object_at(id: _int64) : pdf_object {
+        return objects.at(id - 1);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* pages                                                               */
+    /* ------------------------------------------------------------------ */
+
+    /** a new page with the document's default options; it becomes the page drawn on */
+    def add_page() : pdf_page {
+        return add_page(page_defaults.copy());
+    }
+
+    /** a new page; it becomes the page drawn on, and the canvas starts at its top left margin */
+    def add_page(options: page_options) : pdf_page {
+        if(options.font != null) {
+            canvas.font(options.font!!);
+        }
+        if(options.font_size > 0) {
+            canvas.font_size(options.font_size);
+        }
+        // keep the transformation the page we leave ends with
+        if(page != null) {
+            page!!.ctm = canvas.ctm;
+            page!!.ctm_stack = canvas.ctm_stack;
+        }
+        made := new pdf_page(self, options);
+        made.index = pages.size();
+        pages.add(made);
+        page = made;
+        pages_root.data.array_member("Kids").add_ref(made.dictionary);
+        pages_root.data.put_number("Count", pages.size());
+        canvas.x = made.margins.left;
+        canvas.y = made.margins.top;
+        canvas.ctm = new decimal[] { 1, 0, 0, 1, 0, 0 };
+        canvas.ctm_stack = new list<saved_matrix>();
+        canvas.transform(1, 0, 0, 0 - 1, 0, made.height);
+        return made;
+    }
+
+    /** a new page like the current one, for text that runs over the bottom margin */
+    def continue_on_new_page() : pdf_page {
+        if(page == null) {
+            return add_page();
+        }
+        return add_page(page!!.options.copy());
+    }
+
+    /** draws on page `index` (from 0) again; the transformations are those its content ends with */
+    def switch_to_page(index: _int64) : pdf_page {
+        if(index < 0 || index >= pages.size()) {
+            throw new pdf_exception("switch_to_page(" + index + ") out of bounds, the document has " + pages.size() + " pages");
+        }
+        if(page != null) {
+            page!!.ctm = canvas.ctm;
+            page!!.ctm_stack = canvas.ctm_stack;
+        }
+        target := pages.at(index);
+        canvas.ctm = target.ctm;
+        canvas.ctm_stack = target.ctm_stack;
+        page = target;
+        return target;
+    }
+
+    /** the current page; throws when there is none */
+    def current_page() : pdf_page {
+        if(page == null) {
+            throw new pdf_exception("the document has no page yet: add_page() first");
+        }
+        return page!!;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* fonts, opacity                                                      */
+    /* ------------------------------------------------------------------ */
+
+    /** the document's object for a standard font, made on the first call */
+    def font_of(which: standard_font) : pdf_font {
+        key : string = standard_fonts.postscript_name(which);
+        found := fonts.at(key);
+        if(found != null) {
+            return found!!;
+        }
+        font_count++;
+        made := new pdf_font(which, "F" + font_count);
+        fonts.put(key, made);
+        return made;
+    }
+
+    /** the graphics state object for an opacity (fill, stroke; -1 for one not set), and its resource name */
+    def opacity_state(fill: decimal, stroke: decimal) : pdf_object {
+        key : string = opacity_key(fill, stroke);
+        found := opacity_registry.at(key);
+        if(found != null) {
+            return found!!;
+        }
+        data := pdf_value.dict().put_name("Type", "ExtGState");
+        if(fill >= 0) {
+            data.put_number("ca", fill);
+        }
+        if(stroke >= 0) {
+            data.put_number("CA", stroke);
+        }
+        made := add_object(data);
+        made.end();
+        opacity_count++;
+        opacity_registry.put(key, made);
+        opacity_names.put(key, "Gs" + opacity_count);
+        return made;
+    }
+
+    /** the resource name of an opacity state made by opacity_state() */
+    def opacity_name(fill: decimal, stroke: decimal) : string {
+        return opacity_names[opacity_key(fill, stroke)];
+    }
+
+    private static def opacity_key(fill: decimal, stroke: decimal) : string {
+        a : string = "null";
+        b : string = "null";
+        if(fill >= 0) {
+            a = io_strings.number_to_string(fill);
+        }
+        if(stroke >= 0) {
+            b = io_strings.number_to_string(stroke);
+        }
+        return a + "_" + b;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* information                                                         */
+    /* ------------------------------------------------------------------ */
+
+    /** the document's title (the Title entry) */
+    def set_title(title: string) : self { info.put_text("Title", title); return self; }
+    def set_author(author: string) : self { info.put_text("Author", author); return self; }
+    def set_subject(subject: string) : self { info.put_text("Subject", subject); return self; }
+    def set_keywords(keywords: string) : self { info.put_text("Keywords", keywords); return self; }
+    /** the program that made the document (the Creator entry; the Producer stays this package) */
+    def set_creator(creator: string) : self { info.put_text("Creator", creator); return self; }
+    /** the CreationDate; `offset_date_time.now()` unless set */
+    def set_created(moment: offset_date_time) : self {
+        created = moment.with_offset_same_instant(zone_offset.utc);
+        info.put("CreationDate", pdf_value.of_date(created));
+        return self;
+    }
+    /** the ModDate */
+    def set_modified(moment: offset_date_time) : self {
+        info.put("ModDate", pdf_value.of_date(moment.with_offset_same_instant(zone_offset.utc)));
+        return self;
+    }
+    /** any other entry of the information dictionary */
+    def set_info(key: string, value: string) : self { info.put_text(key, value); return self; }
+
+    /** the text of an information entry, or "" */
+    def info_text(key: string) : string {
+        found := info.member(key);
+        if(found == null) {
+            return "";
+        }
+        if(found!!.kind == pdf_value.kind_date) {
+            return pdf_writer.date_text(found!!.date!!);
+        }
+        return found!!.text;
+    }
+
+    /** the title set, or "" */
+    def title() : string { return info_text("Title"); }
+    def author() : string { return info_text("Author"); }
+    def subject() : string { return info_text("Subject"); }
+    def keywords() : string { return info_text("Keywords"); }
+    def creator() : string { return info_text("Creator"); }
+
+    /** XML of your own for the XMP metadata (an `rdf:Description` element) */
+    def append_xmp(xml: string) : self {
+        extra_xmp.append(xml);
+        extra_xmp.append_char('\n');
+        return self;
+    }
+
+    /** the file identifier: the MD5 of the information, the way pdfkit makes it */
+    def generate_file_id() : _int8[] {
+        text := new char_buffer(128);
+        text.append(io_strings.int_to_string(created.to_instant().to_epoch_milli()));
+        text.append_char('\n');
+        for(i : _int64 = 0; i < info.keys.size(); i++) {
+            key : string = info.keys.at(i);
+            value := info.members[key];
+            text.append(key);
+            text.append(": ");
+            if(value.kind == pdf_value.kind_date) {
+                text.append(io_strings.int_to_string(value.date!!.to_instant().to_epoch_milli()));
+            } else {
+                text.append(value.text);
+            }
+            text.append_char('\n');
+        }
+        return md5.bytes_of(text.to_array());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* named destinations                                                  */
+    /* ------------------------------------------------------------------ */
+
+    /** a destination named `name` at the top of the current page (`/XYZ null null null`) */
+    def add_named_destination(name: string) : self {
+        destinations.add(name, pdf_value.array().add_ref(current_page().dictionary).add_name("XYZ").add_null().add_null().add_null());
+        return self;
+    }
+
+    /** a destination at a point of the current page (canvas coordinates: y from the top), zoom unchanged */
+    def add_named_destination(name: string, x: decimal, y: decimal) : self {
+        destinations.add(name, pdf_value.array().add_ref(current_page().dictionary).add_name("XYZ")
+            .add_number(x).add_number(current_page().height - y).add_null());
+        return self;
+    }
+
+    /** a destination with a fit mode of your own: `kind` is FitH, FitV, Fit...; `values` follow it */
+    def add_named_destination(name: string, kind: string, values: decimal[]) : self {
+        made := pdf_value.array().add_ref(current_page().dictionary).add_name(kind);
+        if(kind == "XYZ" && sizeof(values) >= 2) {
+            values[1] = current_page().height - values[1];
+        }
+        for(i : _int64 = 0; i < sizeof(values); i++) {
+            made.add_number(values[i]);
+        }
+        destinations.add(name, made);
+        return self;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* the file                                                            */
+    /* ------------------------------------------------------------------ */
+
+    /** the XMP metadata packet */
+    def xmp_text() : string {
+        out := new char_buffer(1024);
+        out.append("<?xpacket begin=\"");
+        out.append_char(0xEF); out.append_char(0xBB); out.append_char(0xBF);
+        out.append("\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        out.append("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        out.append("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        out.append("<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
+        out.append("<xmp:CreateDate>" + xmp_date(created) + "</xmp:CreateDate>\n");
+        modified := info.member("ModDate");
+        if(modified != null && modified!!.kind == pdf_value.kind_date) {
+            out.append("<xmp:ModifyDate>" + xmp_date(modified!!.date!!) + "</xmp:ModifyDate>\n");
+        }
+        out.append("<xmp:CreatorTool>" + escape_xml(info_text("Creator")) + "</xmp:CreatorTool>\n");
+        out.append("</rdf:Description>\n");
+        if(title() != "" || author() != "" || subject() != "") {
+            out.append("<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
+            if(title() != "") {
+                out.append("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" + escape_xml(title()) + "</rdf:li></rdf:Alt></dc:title>\n");
+            }
+            if(author() != "") {
+                out.append("<dc:creator><rdf:Seq><rdf:li>" + escape_xml(author()) + "</rdf:li></rdf:Seq></dc:creator>\n");
+            }
+            if(subject() != "") {
+                out.append("<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">" + escape_xml(subject()) + "</rdf:li></rdf:Alt></dc:description>\n");
+            }
+            out.append("</rdf:Description>\n");
+        }
+        out.append("<rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">\n");
+        out.append("<pdf:Producer>" + escape_xml(info_text("Producer")) + "</pdf:Producer>\n");
+        if(keywords() != "") {
+            out.append("<pdf:Keywords>" + escape_xml(keywords()) + "</pdf:Keywords>\n");
+        }
+        out.append("</rdf:Description>\n");
+        if(extra_xmp.length() > 0) {
+            out.append(extra_xmp.build());
+        }
+        out.append("</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        return out.build();
+    }
+
+    /** an XMP date: the moment in UTC to the second */
+    static def xmp_date(moment: offset_date_time) : string {
+        utc := moment.with_offset_same_instant(zone_offset.utc);
+        return io_strings.pad_left(io_strings.int_to_string(utc.year()), 4, '0') + "-"
+            + io_strings.pad_left(io_strings.int_to_string(utc.month_value()), 2, '0') + "-"
+            + io_strings.pad_left(io_strings.int_to_string(utc.day()), 2, '0') + "T"
+            + io_strings.pad_left(io_strings.int_to_string(utc.hour()), 2, '0') + ":"
+            + io_strings.pad_left(io_strings.int_to_string(utc.minute()), 2, '0') + ":"
+            + io_strings.pad_left(io_strings.int_to_string(utc.second()), 2, '0') + "Z";
+    }
+
+    /** text for an XML element: the five entities, `\r` as a character reference, characters XML 1.0 cannot hold dropped */
+    static def escape_xml(value: string) : string {
+        points := pdf_chars.code_points(value);
+        out := new char_buffer(sizeof(points) + 16);
+        for(i : _int64 = 0; i < sizeof(points); i++) {
+            p : _int64 = points[i];
+            allowed : bool = p == 9 || p == 10 || p == 13 || (p >= 0x20 && p <= 0xD7FF) || (p >= 0xE000 && p <= 0xFFFD) || (p >= 0x10000 && p <= 0x10FFFF);
+            if(!allowed) {
+                continue;
+            }
+            if(p == '&') { out.append("&amp;"); }
+            else if(p == '<') { out.append("&lt;"); }
+            else if(p == '>') { out.append("&gt;"); }
+            else if(p == '"') { out.append("&quot;"); }
+            else if(p == 39) { out.append("&apos;"); }
+            else if(p == 13) { out.append("&#xD;"); }
+            else { pdf_chars.append_point(out, p); }
+        }
+        return out.build();
+    }
+
+    /** closes the document: the information, fonts and metadata objects are made. Called by to_bytes(). */
+    def end() {
+        if(finished) {
+            return;
+        }
+        finished = true;
+        realize_pending();
+        if(page == null) {
+            add_page();
+        }
+        for(i : _int64 = 0; i < pages.size(); i++) {
+            pages.at(i).end();
+        }
+        made := add_object();
+        info_object = made;
+        for(i : _int64 = 0; i < info.keys.size(); i++) {
+            key : string = info.keys.at(i);
+            entry := add_object(info.members[key]);
+            entry.end();
+            made.data.put_ref(key, entry);
+        }
+        made.end();
+        names_list := fonts.keys();
+        for(i : _int64 = 0; i < names_list.size(); i++) {
+            fonts[names_list.at(i)].finalize();
+        }
+        xmp : string = xmp_text();
+        meta := add_object(pdf_value.dict().put_name("Type", "Metadata").put_name("Subtype", "XML"));
+        meta.compress = false;
+        meta.write_bytes(xmp.data!!);
+        meta.end();
+        metadata_object = meta;
+        root.data.put_ref("Metadata", meta);
+        root.end();
+        pages_root.end();
+        names.end();
+        file_id = generate_file_id();
+    }
+
+    /** the whole file */
+    def to_bytes() : _int8[] {
+        end();
+        out := new char_buffer(65536);
+        out.append("%PDF-" + version + "\n");
+        out.append_char('%');
+        out.append_char(0xFF); out.append_char(0xFF); out.append_char(0xFF); out.append_char(0xFF);
+        out.append_char('\n');
+        for(i : _int64 = 0; i < objects.size(); i++) {
+            objects.at(i).write_to(out);
+        }
+        xref_offset : _int64 = out.length();
+        out.append("xref\n");
+        out.append("0 " + (objects.size() + 1) + "\n");
+        out.append("0000000000 65535 f \n");
+        for(i : _int64 = 0; i < objects.size(); i++) {
+            out.append(io_strings.pad_left(io_strings.int_to_string(objects.at(i).offset), 10, '0'));
+            out.append(" 00000 n \n");
+        }
+        trailer := pdf_value.dict()
+            .put_number("Size", objects.size() + 1)
+            .put_ref("Root", root)
+            .put_ref("Info", info_object!!)
+            .put("ID", pdf_value.array().add(pdf_value.of_bytes(file_id!!)).add(pdf_value.of_bytes(file_id!!)));
+        out.append("trailer\n");
+        pdf_writer.write(out, trailer);
+        out.append("\nstartxref\n");
+        out.append(io_strings.int_to_string(xref_offset));
+        out.append("\n%%EOF\n");
+        return out.to_array() ?: new _int8[0];
+    }
+
+    /** the file as text (its bytes read as characters), for looking at what was written */
+    def to_text() : string {
+        return new string(to_bytes());
+    }
+
+    /** writes the file */
+    def save(target: file) : self {
+        target.write_bytes(to_bytes());
+        return self;
+    }
+}
