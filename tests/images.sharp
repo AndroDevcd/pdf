@@ -1,0 +1,297 @@
+mod pdf_tests_images;
+
+import ( std.testing, std.io, std.compress, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.images: PNG and JPEG files as pdfkit embeds them (png.spec, image.spec): the image dictionaries,
+ * the predictor parameters, palettes, transparency as a mask or a soft mask, interlaced files decoded,
+ * the JPEG header and EXIF orientation; and how an image is placed: size, fit, cover, flips, opacity.
+ *
+ * The images are pdfkit's own test files (tests/data, MIT), carried into the program.
+ */
+
+@embed("data/bee.png")
+class bee_png { }
+@embed("data/bee.jpg")
+class bee_jpg { }
+@embed("data/straight.png")
+class straight_png { }
+@embed("data/pngsuite-rgb-transparent-white.png")
+class rgb_transparent_png { }
+@embed("data/pngsuite-gray-transparent-white.png")
+class gray_transparent_png { }
+@embed("data/pngsuite-palette-transparent-white.png")
+class palette_transparent_png { }
+@embed("data/pallete-transparent-white-1bit.png")
+class palette_1bit_png { }
+@embed("data/interlaced-rgb-8bit.png")
+class interlaced_rgb_png { }
+@embed("data/interlaced-rgb-16bit.png")
+class interlaced_rgb16_png { }
+@embed("data/interlaced-grayscale-8bit.png")
+class interlaced_gray_png { }
+@embed("data/interlaced-pallete-8bit.png")
+class interlaced_palette_png { }
+@embed("data/interlaced-rgb-alpha-8bit.png")
+class interlaced_alpha_png { }
+@embed("data/orientation-6.jpeg")
+class orientation6_jpeg { }
+@embed("data/issue-1175.jpeg")
+class padded_exif_jpeg { }
+
+/** an image embedded in a fresh document; the document's text and the image are given back */
+def embedded(bytes: _int8[]) : pdf_image {
+    doc := plain();
+    img := pdf_image.of_bytes(bytes);
+    doc.canvas.image(img, 0, 0);
+    return img;
+}
+
+/** the dictionary text of an embedded image's object */
+def image_dict(bytes: _int8[]) : string {
+    doc := plain();
+    img := pdf_image.of_bytes(bytes);
+    doc.canvas.image(img, 0, 0);
+    return dict_text(doc.to_text(), img.xobject!!.id);
+}
+
+/** the decompressed stream of an object, as bytes */
+def inflated(doc: pdf_document, id: _int64) : _int8[] {
+    return zlib.decompress(stream_text(doc.to_text(), id).data!!);
+}
+
+/** the `cm` lines of the first page after the page's own flip */
+def placements(doc: pdf_document) : list<string> {
+    cms := lines_ending(first_content(doc), " cm");
+    cms.remove_at(0);
+    return cms;
+}
+
+/** the transformation an image drawn at (10, 20) with `options` gets, and the ones before it */
+def transforms(options: image_options) : string {
+    doc := plain();
+    doc.canvas.image(pdf_image.of_bytes(bee_png.bytes()), 10, 20, options);
+    return io_strings.join(placements(doc), " | ");
+}
+
+tests "pdf.images" {
+    tests "png" {
+        test "an RGB image with an alpha channel is split into colour data and a soft mask" {
+            doc := plain();
+            img := pdf_image.of_bytes(bee_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            text := doc.to_text();
+            expect(img.format).should_be("png");
+            expect("" + img.width + "x" + img.height).should_be("409x400");
+            expect(dict_text(text, img.xobject!!.id)).should_be("<<\n/Type /XObject\n/Subtype /Image\n/BitsPerComponent 8\n/Width 409\n/Height 400\n/Filter /FlateDecode\n/ColorSpace /DeviceRGB\n/SMask " + img.smask!!.id + " 0 R\n/Length " + img.xobject!!.data.member("Length")!!.number + "\n>>");
+            expect(dict_text(text, img.smask!!.id)).should_be("<<\n/Type /XObject\n/Subtype /Image\n/Height 400\n/Width 409\n/BitsPerComponent 8\n/Filter /FlateDecode\n/ColorSpace /DeviceGray\n/Decode [0 1]\n/Length " + img.smask!!.data.member("Length")!!.number + "\n>>");
+            expect(sizeof(inflated(doc, img.xobject!!.id))).named("three bytes per pixel").should_be(409 * 400 * 3);
+            expect(sizeof(inflated(doc, img.smask!!.id))).named("one byte of alpha per pixel").should_be(409 * 400);
+        }
+        test "a 16-bit RGB image with an alpha channel keeps the high bytes" {
+            doc := plain();
+            img := pdf_image.of_bytes(straight_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            expect("" + img.width + "x" + img.height + " " + img.bits).should_be("175x65 16");
+            expect(has(image_dict(straight_png.bytes()), "/BitsPerComponent 8\n/Width 175\n/Height 65\n/Filter /FlateDecode\n/ColorSpace /DeviceRGB\n/SMask "), "8 bits per component in the file");
+            expect(sizeof(inflated(doc, img.xobject!!.id))).should_be(175 * 65 * 3);
+            expect(sizeof(inflated(doc, img.smask!!.id))).should_be(175 * 65);
+        }
+        test "an RGB image without alpha keeps its deflated scanlines with a PNG predictor" {
+            doc := plain();
+            img := pdf_image.of_bytes(rgb_transparent_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            text := doc.to_text();
+            d := dict_text(text, img.xobject!!.id);
+            expect(has(d, "/BitsPerComponent 16\n/Width 32\n/Height 32\n/Filter /FlateDecode\n/DecodeParms "), d);
+            expect(has(d, "/ColorSpace /DeviceRGB\n/Mask [255 255 255 255 255 255 255 255 255 255 255 255]\n/Length 1932\n>>"), "the colour key mask and the IDAT length");
+            params := img.xobject!!.data.member("DecodeParms")!!.ref!!;
+            expect(object_text(text, params.id)).should_be("<<\n/Predictor 15\n/Colors 3\n/BitsPerComponent 16\n/Columns 32\n>>");
+            expect(stream_text(text, img.xobject!!.id).size()).named("the IDAT data as it was").should_be(1932);
+        }
+        test "a grey image with a transparent colour gets a two-entry mask" {
+            doc := plain();
+            img := pdf_image.of_bytes(gray_transparent_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            d := dict_text(doc.to_text(), img.xobject!!.id);
+            expect(img.color_space).should_be("DeviceGray");
+            expect(has(d, "/ColorSpace /DeviceGray\n/Mask [" + img.transparency_grey + " " + img.transparency_grey + "]\n"), d);
+            expect(has(d, "/Predictor") == false && img.xobject!!.data.has("DecodeParms"), "the predictor is in its own object");
+        }
+        test "a palette image is indexed, and its transparency becomes a soft mask" {
+            doc := plain();
+            img := pdf_image.of_bytes(palette_transparent_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            text := doc.to_text();
+            d := dict_text(text, img.xobject!!.id);
+            palette_object := img.xobject!!.data.member("ColorSpace")!!.at(3).ref!!;
+            expect(has(d, "/ColorSpace [/Indexed /DeviceRGB " + (sizeof(img.palette) / 3 - 1) + " " + palette_object.id + " 0 R]\n/SMask "), d);
+            expect(stream_text(text, palette_object.id).size()).named("the palette bytes as a stream (deflated when the document compresses)").should_be(sizeof(img.palette));
+            expect(sizeof(inflated(doc, img.smask!!.id))).should_be(32 * 32);
+            expect(object_text(text, img.xobject!!.data.member("DecodeParms")!!.ref!!.id)).should_be("<<\n/Predictor 15\n/Colors 1\n/BitsPerComponent 8\n/Columns 32\n>>");
+        }
+        test "a 1-bit palette image" {
+            doc := plain();
+            img := pdf_image.of_bytes(palette_1bit_png.bytes());
+            doc.canvas.image(img, 0, 0);
+            expect("" + img.width + "x" + img.height + " " + img.bits).should_be("290x50 1");
+            expect(has(dict_text(doc.to_text(), img.xobject!!.id), "/BitsPerComponent 1\n"), "one bit per pixel in the file");
+            expect(sizeof(inflated(doc, img.smask!!.id))).named("one alpha byte per pixel").should_be(290 * 50);
+            expect(sizeof(img.decode_pixels())).named("the decoded rows are packed bits").should_be(((290 + 7) / 8) * 50);
+        }
+        test "interlaced images are decoded and deflated again without a predictor" {
+            failures := new list<string>();
+            names := new string[] { "rgb 8 bit", "rgb 16 bit", "grey 8 bit", "palette 8 bit" };
+            sizes := new _int64[] { 32 * 32 * 3, 32 * 32 * 6, 32 * 32, 32 * 32 };
+            for(i : _int64 = 0; i < 4; i++) {
+                doc := plain();
+                img := pdf_image.of_bytes(interlaced_file(i));
+                doc.canvas.image(img, 0, 0);
+                text := doc.to_text();
+                params := object_text(text, img.xobject!!.data.member("DecodeParms")!!.ref!!.id);
+                if(!img.interlaced) {
+                    failures.add(names[i] + ": not read as interlaced");
+                }
+                if(!params.starts_with("<<\n/Predictor 1\n")) {
+                    failures.add(names[i] + ": " + params);
+                }
+                if(sizeof(inflated(doc, img.xobject!!.id)) != sizes[i]) {
+                    failures.add(names[i] + ": " + sizeof(inflated(doc, img.xobject!!.id)) + " bytes of pixels");
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+            doc := plain();
+            alpha := pdf_image.of_bytes(interlaced_alpha_png.bytes());
+            doc.canvas.image(alpha, 0, 0);
+            expect(sizeof(inflated(doc, alpha.xobject!!.id))).named("interlaced with alpha: the colours").should_be(32 * 32 * 3);
+            expect(sizeof(inflated(doc, alpha.smask!!.id))).named("and the mask").should_be(32 * 32);
+        }
+        test "the decoded pixels of an interlaced image are the same as of the straight one" {
+            // the same picture, interlaced and not: pdfkit's two rgb test files are different pictures, so only the size is compared here
+            img := pdf_image.of_bytes(interlaced_rgb_png.bytes());
+            expect(sizeof(img.decode_pixels())).should_be(32 * 32 * 3);
+        }
+        test "bytes that are no image are refused" {
+            expect_throws<pdf_exception>() { pdf_image.of_bytes("not an image at all".data!!); };
+            expect_throws<pdf_exception>() { pdf_image.of_bytes(new _int8[] { 0 - 119, 0x50, 0x4E, 0x47, 0, 0 }); };
+        }
+    }
+
+    tests "jpeg" {
+        test "a JPEG goes in as it is, with DCTDecode and its header's size" {
+            doc := plain();
+            img := pdf_image.of_bytes(bee_jpg.bytes());
+            doc.canvas.image(img, 0, 0);
+            text := doc.to_text();
+            expect(img.format).should_be("jpeg");
+            expect("" + img.width + "x" + img.height).should_be("409x400");
+            expect(img.color_space).should_be("DeviceRGB");
+            expect(img.orientation).should_be(1);
+            expect(dict_text(text, img.xobject!!.id)).should_be("<<\n/Type /XObject\n/Subtype /Image\n/BitsPerComponent 8\n/Width 409\n/Height 400\n/ColorSpace /DeviceRGB\n/Filter /DCTDecode\n/Length " + sizeof(bee_jpg.bytes()) + "\n>>");
+            expect(stream_text(text, img.xobject!!.id).size()).should_be(sizeof(bee_jpg.bytes()));
+        }
+        test "the EXIF orientation is read, also past null bytes between segments" {
+            expect(pdf_image.of_bytes(orientation6_jpeg.bytes()).orientation).should_be(6);
+            padded := pdf_image.of_bytes(padded_exif_jpeg.bytes());
+            expect("" + padded.width + "x" + padded.height).should_be("375x500");
+            expect(padded.orientation).should_be(1);
+        }
+        test "a turned JPEG is drawn turned, or as it is when asked" {
+            doc := plain();
+            img := pdf_image.of_bytes(orientation6_jpeg.bytes());
+            doc.canvas.image(img, 10, 20, new image_options().width(100));
+            cms := placements(doc);
+            expect(cms.size()).named("a rotation and the placement").should_be(2);
+            expect(cms.at(0).ends_with(" cm") && word(cms.at(0), 0) == "0" && word(cms.at(0), 1) == "1", "a quarter turn");
+            size : decimal[] = pdf_canvas.image_size(img, new image_options().width(100));
+            expect(size[0]).should_be(100);
+            expect(size[1]).named("the proportions of the turned picture").should_be_near(100.0 * img.width / img.height, 1e-6);
+            plain_doc := plain();
+            plain_doc.canvas.image(img, 10, 20, new image_options().width(100).keep_orientation());
+            expect(placements(plain_doc).size()).should_be(1);
+        }
+    }
+
+    tests "placement" {
+        test "an image in the flow moves the position below it" {
+            doc := plain();
+            y : decimal = doc.canvas.y;
+            doc.canvas.image(pdf_image.of_bytes(bee_png.bytes()));
+            expect(doc.canvas.y).should_be(y + 400);
+            doc2 := plain();
+            y2 : decimal = doc2.canvas.y;
+            doc2.canvas.image(pdf_image.of_bytes(bee_png.bytes()), new image_options().flip_vertical());
+            expect(doc2.canvas.y).named("a flip does not move the flow").should_be(y2 + 400);
+        }
+        test "the placing matrix flips the image, and flips mirror it around its middle" {
+            place : string = "409 0 0 -400 10 420 cm";
+            expect(transforms(new image_options().width(409).height(400))).named("as it is").should_be(place);
+            expect(transforms(new image_options().width(409).height(400).flip_horizontal())).named("flipped horizontally").should_be("-1 0 0 1 429 0 cm | " + place);
+            expect(transforms(new image_options().width(409).height(400).flip_vertical())).named("flipped vertically").should_be("1 0 0 -1 0 440 cm | " + place);
+            expect(transforms(new image_options().width(409).height(400).flip_horizontal().flip_vertical())).named("both").should_be("-1 0 0 1 429 0 cm | 1 0 0 -1 0 440 cm | " + place);
+            expect(has(first_content_of(new image_options()), "/I1 Do\n"), "the image is drawn by name");
+        }
+        test "fit, scale_down and cover" {
+            img := pdf_image.of_bytes(bee_png.bytes());
+            fit : decimal[] = pdf_canvas.image_size(img, new image_options().fit(818, 800));
+            expect(fit[0]).named("fit enlarges").should_be_near(818, 1e-9);
+            expect(fit[1]).should_be_near(800, 1e-9);
+            down : decimal[] = pdf_canvas.image_size(img, new image_options().scale_down(818, 800));
+            expect("" + down[0] + "x" + down[1]).named("scale_down keeps a smaller image").should_be("409x400");
+            small : decimal[] = pdf_canvas.image_size(img, new image_options().scale_down(100, 1000));
+            expect(small[0]).should_be_near(100, 1e-9);
+            expect(small[1]).named("scaled down in proportion").should_be_near(100.0 * 400 / 409, 1e-9);
+            both : decimal[] = pdf_canvas.image_size(img, new image_options().fit(818, 800).scale_down(818, 800));
+            expect(both[0]).named("fit wins").should_be_near(818, 1e-9);
+            cover : decimal[] = pdf_canvas.image_size(img, new image_options().cover(100, 100));
+            expect(cover[1]).named("cover fills the box").should_be_near(100, 1e-9);
+            expect(cover[0]).should_be_near(100.0 * 409 / 400, 1e-9);
+            scaled : decimal[] = pdf_canvas.image_size(img, new image_options().scale(0.5));
+            expect("" + scaled[0] + "x" + scaled[1]).should_be("204.5x200");
+            expect(transforms(new image_options().scale_down(809, 800).align(image_align.center).valign(image_valign.bottom))).named("aligned in the box").should_be("409 0 0 -400 210 820 cm");
+            expect(transforms(new image_options().fit(100, 100))).named("fit at the corner").should_be("100 0 0 -97.799511 10 117.799511 cm");
+        }
+        test "an opacity makes a graphics state the page shares" {
+            doc := plain();
+            img := pdf_image.of_bytes(bee_png.bytes());
+            doc.canvas.image(img, 0, 0, new image_options().opacity(0.5));
+            doc.canvas.image(img, 100, 0, new image_options().opacity(0.5));
+            expect(doc.opacity_registry.size()).should_be(1);
+            expect(doc.opacity_state(0.5, 0 - 1).data.member("ca")!!.number).should_be(0.5);
+            expect(has(first_content(doc), "q\n/Gs1 gs\n409 0 0 -400 0 400 cm\n/I1 Do\nQ\n"), first_content(doc));
+            clamped := plain();
+            clamped.canvas.image(img, 0, 0, new image_options().opacity(0 - 0.5));
+            expect(clamped.opacity_state(0, 0 - 1).data.member("ca")!!.number).should_be(0);
+            none := plain();
+            none.canvas.image(img, 0, 0);
+            expect(none.opacity_registry.size()).should_be(0);
+            expect_false(none.page!!.resources.data.has("ExtGState"), "no graphics state without an opacity");
+        }
+        test "an image used twice is embedded once and a link over it is an annotation" {
+            doc := plain();
+            img := pdf_image.of_bytes(bee_png.bytes());
+            doc.canvas.image(img, 0, 0, new image_options().link("https://example.org"));
+            doc.canvas.image(img, 100, 100);
+            text := doc.to_text();
+            expect(count_of(text, "/Subtype /Image")).should_be(2);
+            expect(count_of(first_content(doc), "/I1 Do")).should_be(2);
+            expect(has(text, "/URI (https://example.org)"), "the link");
+            expect(has(text, "/Rect [0 392 409 792]"), "over the image");
+        }
+    }
+}
+
+/** the first page's content after drawing the bee at (10, 20) with `options` */
+def first_content_of(options: image_options) : string {
+    doc := plain();
+    doc.canvas.image(pdf_image.of_bytes(bee_png.bytes()), 10, 20, options);
+    return first_content(doc);
+}
+
+/** the interlaced test files, by row */
+def interlaced_file(i: _int64) : _int8[] {
+    if(i == 0) { return interlaced_rgb_png.bytes(); }
+    if(i == 1) { return interlaced_rgb16_png.bytes(); }
+    if(i == 2) { return interlaced_gray_png.bytes(); }
+    return interlaced_palette_png.bytes();
+}

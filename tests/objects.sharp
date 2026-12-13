@@ -1,0 +1,199 @@
+mod pdf_tests_objects;
+
+import ( std.testing, std.io, std.compress, std.time, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.objects: the PDF object language as pdfkit writes it (PDFObject.convert and PDFReference), the
+ * numbers, names, strings and dates, stream objects and their compression, the name tree, and the
+ * file around the objects: the cross-reference table, the trailer, the end.
+ */
+
+/** a text made of code points, for the characters a source file should not hold */
+def chars(points: _int64[]) : string {
+    return pdf_chars.text_of(points);
+}
+
+tests "pdf.objects" {
+    tests "values" {
+        test "every kind of value is written the way pdfkit writes it" {
+            doc := new pdf_document();
+            fourth := doc.add_object();
+            expect(pdf_writer.text_of(pdf_value.of_name("test"))).named("a name").should_be("/test");
+            expect(pdf_writer.text_of(pdf_value.of_name("αβγδ"))).named("a name outside ASCII stays as it is").should_be("/αβγδ");
+            expect(pdf_writer.text_of(pdf_value.of_text("test"))).named("a text").should_be("(test)");
+            unicode := pdf_writer.text_of(pdf_value.of_text("αβγδ"));
+            expect(unicode.size()).named("a text outside ASCII is UTF-16 with a byte order mark: 2 + 2 + 8 bytes").should_be(12);
+            expect((unicode.at(1).value & 255) == 0xFE && (unicode.at(2).value & 255) == 0xFF, "the byte order mark");
+            expect(pdf_writer.text_of(pdf_value.of_text("a(b)\\\n\r\t"))).named("escapes").should_be("(a\\(b\\)\\\\\\n\\r\\t)");
+            expect(pdf_writer.text_of(pdf_value.dict().put_number("a", 1).put_number("c", 2))).named("a dictionary").should_be("<<\n/a 1\n/c 2\n>>");
+            expect(pdf_writer.text_of(pdf_value.dict().put("a", pdf_value.null_value()))).named("an explicit null stays").should_be("<<\n/a null\n>>");
+            expect(pdf_writer.text_of(pdf_value.dict())).named("an empty dictionary").should_be("<<\n>>");
+            expect(pdf_writer.text_of(pdf_value.array().add_number(1).add_null().add_number(2))).named("an array keeps its positions").should_be("[1 null 2]");
+            expect(pdf_writer.text_of(pdf_value.of_bool(true))).named("a boolean").should_be("true");
+            expect(pdf_writer.text_of(pdf_value.of_ref(fourth))).named("a reference").should_be("4 0 R");
+            expect(pdf_writer.text_of(pdf_value.of_date(fixed_time()))).named("a date in UTC").should_be("(D:20180201000000Z)");
+            expect(pdf_writer.text_of(pdf_value.of_bytes(new _int8[] { 0x6d, 0x6f }))).named("bytes as hex").should_be("<6d6f>");
+            expect(pdf_writer.text_of(pdf_value.names(new string[] { "PDF", "Text" }))).named("names in an array").should_be("[/PDF /Text]");
+        }
+        test "a member put again keeps its place" {
+            d := pdf_value.dict().put_number("Length", 0).put_name("Filter", "FlateDecode").put_number("Length", 38);
+            expect(pdf_writer.text_of(d)).should_be("<<\n/Length 38\n/Filter /FlateDecode\n>>");
+            d.remove("Filter");
+            expect(pdf_writer.text_of(d)).should_be("<<\n/Length 38\n>>");
+        }
+        test "numbers are rounded to six decimals and written short" {
+            expect(pdf_number.text(12)).named("a whole number").should_be("12");
+            expect(pdf_number.text(0.5)).named("a half").should_be("0.5");
+            expect(pdf_number.text(763.3839999)).named("rounded to six decimals").should_be("763.384");
+            expect(pdf_number.text(0.1 + 0.2)).named("floating point noise goes").should_be("0.3");
+            expect(pdf_number.text(0.0000001)).named("below the sixth decimal").should_be("0");
+            expect(pdf_number.text(0 - 0.0000001)).named("never -0").should_be("0");
+            expect(pdf_number.text(0 - 7.25)).named("negative").should_be("-7.25");
+            expect(pdf_number.text(0 - 205.6666666667)).named("a justified gap").should_be("-205.666667");
+            expect_throws<pdf_exception>() { pdf_number.text(1e21); };
+        }
+        test "32-bit floats, floored and nearest" {
+            expect(pdf_number.float32(1)).named("a whole number is itself").should_be(1);
+            expect(pdf_number.float32(0)).named("zero").should_be(0);
+            expect(pdf_number.float32(0.1) <= 0.1, "floored: not above");
+            expect(0.1 - pdf_number.float32(0.1) < 1e-8, "floored: close");
+            expect(pdf_number.float32(16777217)).named("beyond 24 bits of mantissa").should_be(16777216);
+            expect(pdf_number.float32(0 - 0.1) <= 0 - 0.1, "a negative number goes further from zero");
+            expect(pdf_number.float32_nearest(14.1) > 14.1, "the nearest float to 14.1 is above it");
+            expect(pdf_number.float32_nearest(14.1) - 14.1 < 1e-6, "and close");
+            expect(pdf_number.float32_nearest(0.5)).named("exact values stay").should_be(0.5);
+        }
+        test "names escape what a name cannot hold" {
+            expect(pdf_writer.escape_name("PANTONE 295 C")).named("blanks").should_be("PANTONE#20295#20C");
+            expect(pdf_writer.escape_name("PANTONE-295_C")).named("safe characters").should_be("PANTONE-295_C");
+            expect(pdf_writer.escape_name("a/b#c")).named("delimiters and the hash").should_be("a#2Fb#23c");
+        }
+        test "characters: code points, words and blanks" {
+            points := pdf_chars.code_points("aé€");
+            expect(sizeof(points)).should_be(3);
+            expect(points[1]).should_be(233);
+            expect(points[2]).should_be(8364);
+            expect(pdf_chars.text_of(points)).named("back to text").should_be("aé€");
+            expect(pdf_chars.code_points(chars(new _int64[] { 128512 }))[0]).named("above U+FFFF").should_be(128512);
+            words := pdf_chars.words("  one   two ");
+            expect(words.size()).should_be(2);
+            expect(words.at(1)).should_be("two");
+            expect(pdf_chars.words("").size()).named("an empty text is one empty word, as in JavaScript").should_be(1);
+            expect(pdf_chars.trim_end("ab \t")).should_be("ab");
+            expect(pdf_chars.trim(chars(new _int64[] { 0xA0, 'a', 0x2003 }))).named("the no-break and em spaces are blanks").should_be("a");
+            expect(pdf_chars.collapse_spaces("one   two\n\nthree")).named("runs of blanks, but not line ends").should_be("one two\n\nthree");
+            expect(pdf_chars.without_spaces("a b\tc")).should_be("abc");
+            expect(pdf_chars.length("aé€")).should_be(3);
+        }
+    }
+
+    tests "objects" {
+        test "an empty object" {
+            doc := new pdf_document();
+            doc.compress = false;
+            made := doc.add_object();
+            expect(object_text(doc.to_text(), made.id)).should_be("<<\n>>");
+        }
+        test "a stream that is not compressed" {
+            doc := new pdf_document();
+            doc.compress = false;
+            made := doc.add_object();
+            made.write_bytes("test".data!!);
+            made.end();
+            expect(object_text(doc.to_text(), made.id)).should_be("<<\n/Length 4\n>>\nstream\ntest\nendstream");
+        }
+        test "a stream that is compressed is zlib data with the filter named" {
+            doc := new pdf_document();
+            made := doc.add_object();
+            made.write_bytes("test".data!!);
+            made.end();
+            text := doc.to_text();
+            packed : _int8[] = zlib.compress("test".data!!);
+            expect(dict_text(text, made.id)).should_be("<<\n/Length " + sizeof(packed) + "\n/Filter /FlateDecode\n>>");
+            expect(new string(zlib.decompress(stream_text(text, made.id).data!!))).should_be("test");
+        }
+        test "a stream whose dictionary names a filter is not compressed again" {
+            doc := new pdf_document();
+            made := doc.add_object(pdf_value.dict().put_name("Filter", "DCTDecode"));
+            made.write_bytes("jpeg".data!!);
+            expect_false(made.compress);
+            expect(stream_text(doc.to_text(), made.id)).should_be("jpeg");
+        }
+        test "lines of a content stream end with a line end" {
+            doc := new pdf_document();
+            doc.compress = false;
+            made := doc.add_object();
+            made.write_line("q").write_line("Q");
+            expect(stream_text(doc.to_text(), made.id)).should_be("q\nQ\n");
+            expect(made.data.member("Length")!!.number).should_be(4);
+        }
+    }
+
+    tests "name_tree" {
+        test "an empty tree" {
+            expect(new pdf_name_tree().text()).should_be("<<\n  /Names [\n]\n>>");
+        }
+        test "keys in byte order, with their limits" {
+            tree := new pdf_name_tree();
+            tree.add("b", pdf_value.of_number(2)).add("a", pdf_value.of_number(1)).add("c", pdf_value.of_number(3));
+            expect(tree.text()).should_be("<<\n  /Limits [(a) (c)]\n  /Names [\n    (a) 1\n    (b) 2\n    (c) 3\n]\n>>");
+            expect(tree.find("b")!!.number).should_be(2);
+            expect(tree.find("z") == null, "a key that is not there");
+        }
+        test "capitals come before small letters" {
+            tree := new pdf_name_tree();
+            tree.add("appendix", pdf_value.of_number(1)).add("Chapter1", pdf_value.of_number(2));
+            expect(tree.sorted_keys().at(0)).should_be("Chapter1");
+        }
+        test "without limits" {
+            tree := new pdf_name_tree();
+            tree.limits = false;
+            tree.add("b", pdf_value.of_number(2)).add("a", pdf_value.of_number(1));
+            expect(tree.text()).should_be("<<\n  /Names [\n    (a) 1\n    (b) 2\n]\n>>");
+        }
+    }
+
+    tests "file" {
+        test "the header, the xref offsets, the trailer and the end are right" {
+            doc := plain();
+            doc.canvas.text("Hello").text("World", new text_options().link("https://example.org"));
+            doc.add_page();
+            doc.canvas.rect(10, 10, 100, 100).fill_color(pdf_color.grey(0.5), 0.5).fill();
+            doc.canvas.image(pdf_image.of_bytes(bee_png.bytes()), 10, 10, new image_options().width(100));
+            doc.add_page();
+            expect(failures_text(structure_problems(doc))).should_be("");
+            text := doc.to_text();
+            expect(failures_text(missing_objects(text))).named("every reference is defined").should_be("");
+            expect(count_of(text, " 0 obj\n")).named("every object is written once").should_be(doc.objects.size());
+        }
+        test "a compressed file has the same structure" {
+            doc := new pdf_document();
+            doc.set_created(fixed_time());
+            doc.add_page();
+            doc.canvas.text("Compressed");
+            expect(failures_text(structure_problems(doc))).should_be("");
+            expect(has(doc.to_text(), "/Filter /FlateDecode"), "the content stream is deflated");
+        }
+        test "the objects come in number order" {
+            doc := plain();
+            doc.canvas.text("one");
+            text := doc.to_text();
+            last : _int64 = 0 - 1;
+            for(i : _int64 = 1; i <= doc.objects.size(); i++) {
+                at : _int64 = find(text, "\n" + i + " 0 obj\n", 0);
+                expect(at > last, "object " + i + " comes after object " + (i - 1));
+                last = at;
+            }
+        }
+        test "a document without a page gets one" {
+            doc := plain();
+            doc2 := new pdf_document();
+            doc2.to_bytes();
+            expect(doc2.pages.size()).should_be(1);
+            expect(doc.pages_root.data.member("Count")!!.number).should_be(1);
+        }
+    }
+}
+
+@embed("data/bee.png")
+class bee_png { }

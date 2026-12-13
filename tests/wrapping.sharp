@@ -1,0 +1,361 @@
+mod pdf_tests_wrapping;
+
+import ( std.testing, std.io, std.math, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.wrapping: where a text is broken into lines, the way pdfkit's LineWrapper decides it
+ * (line_wrapper.spec and the wrapping rows of text.spec): widths that just fit or just do not,
+ * kerning across a line break, indents, continued texts, soft hyphens, the whitespace rule, columns,
+ * the last word of a paragraph, the guards against a line narrower than a character.
+ */
+
+/** the lines a wrapper hands over for `text`, as they are (trailing blanks kept); y moves down a line each */
+def raw_lines(doc: pdf_document, text: string, options: text_options) : list<string> {
+    lines := new list<string>();
+    w := new pdf_line_wrapper(doc.canvas, options);
+    w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> lines.add(t); doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true); };
+    w.wrap(text, options);
+    return lines;
+}
+
+/** the same lines without their trailing blanks */
+def trimmed_lines(doc: pdf_document, text: string, options: text_options) : list<string> {
+    raw := raw_lines(doc, text, options);
+    result := new list<string>();
+    for(i : _int64 = 0; i < raw.size(); i++) {
+        result.add(pdf_chars.trim_end(raw.at(i)));
+    }
+    return result;
+}
+
+/** the lines joined with " | " */
+def joined(lines: list<string>) : string {
+    return io_strings.join(lines, " | ");
+}
+
+/** the width of `text` in the document's current font, one point less: too narrow for the text on one line */
+def width_just_under(doc: pdf_document, text: string) : decimal {
+    return doc.canvas.width_of(text) - 1;
+}
+
+/** a text of two full lines of 100 points and a last word that does not fit on the second */
+def paragraph(doc: pdf_document) : string {
+    lh : decimal = doc.canvas.current_line_height(true);
+    text : string = "word";
+    while(doc.canvas.height_of(text + " word", new text_options().width(100)) <= 2 * lh) {
+        text = text + " word";
+    }
+    return text + " lastword";
+}
+
+def repeat(text: string, times: _int64) : string {
+    return io_strings.repeat(text, times);
+}
+
+tests "pdf.wrapping" {
+    tests "widths" {
+        test "a text wraps where its words no longer fit the width" {
+            // text, width, options, the lines drawn
+            failures := new list<string>();
+            texts := new string[] { "Jane Walker", "Jane Walker", "Jane Walker", "Jane Walker", "Jane Smith", "Jane Walker", "Jane Walker", "Jane Walker" };
+            widths := new decimal[] { 59.807, 60, 59.7, 59.807, 54.7, 60, 59.7, 60 };
+            expected := new string[] { "Jane Walker", "Jane Walker", "Jane | Walker", "Jane Walker", "Jane | Smith", "Jane Walker", "Jane | Walker", "Jane | Walker" };
+            for(i : _int64 = 0; i < sizeof(texts); i++) {
+                options := new text_options().width(widths[i]);
+                if(i == 1) { options.word_spacing(0).align(text_align.center); }
+                if(i == 3) { options.horizontal_scaling(75).align(text_align.right); }
+                if(i == 5 || i == 6) { options.align(text_align.justify); }
+                if(i == 7) { options.word_spacing(1); }
+                doc := plain();
+                doc.canvas.font(standard_font.helvetica, 11).text(texts[i], options);
+                found : string = joined(all_texts(doc));
+                if(found != expected[i]) {
+                    failures.add("row " + i + " (" + texts[i] + " at " + widths[i] + "): expected [" + expected[i] + "], found [" + found + "]");
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "a wrapped word starts its next line without the preceding kern pair" {
+            doc := plain();
+            doc.canvas.font(standard_font.helvetica, 11);
+            width : decimal = doc.canvas.width_of("Walker Hill") - 0.2;
+            doc.canvas.text("Longer Walker Hill", new text_options().width(width));
+            expect(joined(all_texts(doc))).should_be("Longer | Walker | Hill");
+        }
+        test "a word wider than the line is cut where the line ends" {
+            doc := plain_no_margins();
+            url : string = "https://example.com/" + repeat("x", 40);
+            lines := trimmed_lines(doc, "see " + url, new text_options().width(120).line_break(line_breaking.whitespace));
+            expect(lines.size() > 2, "more than two lines");
+            expect(io_strings.join(lines, "")).should_be("see " + url);
+            for(i : _int64 = 0; i < lines.size(); i++) {
+                expect(doc.canvas.width_of(lines.at(i)) <= 120, "line " + i + " fits");
+            }
+        }
+    }
+
+    tests "heights" {
+        test "an ellipsis appears only on the last line of a text cut off by its height" {
+            doc := plain_no_margins();
+            doc.canvas.y = 402.1999999999999;
+            doc.canvas.font_size(7.26643598615917);
+            out := new char_buffer(32);
+            w := new pdf_line_wrapper(doc.canvas, new text_options().width(300).height(50.399999999999864).ellipsis());
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> out.append(t); doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true); };
+            w.wrap("- A\n- B\n- C\n- D\n- E\n- F", new text_options().width(300).height(50.399999999999864).ellipsis());
+            expect(out.build()).should_be("- A\n- B\n- C\n- D\n- E\n- F");
+        }
+        test "the height stops the text at a line that would cross it" {
+            doc := plain_no_margins();
+            doc.canvas.y = 1.0 / 3;
+            doc.canvas.font_size(pdf_number.float32_nearest(42.3 / 3));
+            lh : decimal = doc.canvas.current_line_height(true);
+            out := new char_buffer(32);
+            options := new text_options().width(300).height(lh * 3);
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> out.append(t); doc.canvas.y = doc.canvas.y + lh; };
+            w.wrap("A\nB\nC\nD", options);
+            expect(out.build()).named("three of four lines").should_be("A\nB\nC\n");
+            doc2 := plain_no_margins();
+            doc2.canvas.y = 1.0 / 3;
+            doc2.canvas.font_size(pdf_number.float32_nearest(42.3 / 3));
+            out2 := new char_buffer(32);
+            options2 := new text_options().width(300).height(lh * 3).ellipsis();
+            w2 := new pdf_line_wrapper(doc2.canvas, options2);
+            w2.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> out2.append(t); doc2.canvas.y = doc2.canvas.y + lh; };
+            w2.wrap("A\nB\nC\nD", options2);
+            expect(out2.build()).named("with an ellipsis").should_be("A\nB\nC…");
+        }
+        test "a wrapper moves to the next column and then to a new page" {
+            doc := plain_no_margins();
+            lh : decimal = doc.canvas.current_line_height(true);
+            doc.canvas.y = doc.canvas.page().max_y() - lh + 0.5;
+            options := new text_options().width(300).columns(2, 18);
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.wrap("A", options);
+            expect(w.column_breaks >= 1, "the first line goes to the next column");
+            doc.canvas.y = doc.canvas.page().max_y() - lh + 0.5;
+            w.wrap("B", options);
+            expect(w.page_breaks >= 1, "the second goes to a new page");
+        }
+    }
+
+    tests "indents" {
+        test "indent_all_lines indents every paragraph by the same amount" {
+            doc := plain_no_margins();
+            options := new text_options().width(300).indent_all_lines(50);
+            geometry := new list<string>();
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> geometry.add("" + doc.canvas.x + "/" + wr!!.line_width); doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true); };
+            w.wrap("alpha\nbravo\ncharlie", options);
+            expect(joined(geometry)).should_be("50/250 | 50/250 | 50/250");
+        }
+        test "indent_all_lines keeps the same line width across page breaks" {
+            doc := plain_no_margins();
+            options := new text_options().width(300).indent_all_lines(50);
+            geometry := new list<string>();
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool ->
+                key : string = "" + doc.canvas.x + "/" + wr!!.line_width;
+                if(!geometry.contains(key)) { geometry.add(key); }
+                doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true);
+            };
+            w.wrap(repeat("word ", 1200), options);
+            expect(w.page_breaks > 1, "several pages");
+            expect(joined(geometry)).named("every line has the same geometry").should_be("50/250");
+        }
+        test "indent_all_lines does not double the indent when a page break comes first" {
+            doc := plain_no_margins();
+            doc.canvas.y = doc.canvas.page().max_y() - 2;
+            options := new text_options().width(300).indent_all_lines(50);
+            first := new string[] { "" };
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool ->
+                if(first[0] == "") { first[0] = "" + doc.canvas.x + "/" + wr!!.line_width; }
+                doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true);
+            };
+            w.wrap(repeat("word ", 20), options);
+            expect(first[0]).should_be("50/250");
+        }
+        test "a paragraph indent applies to the first line only" {
+            doc := plain_no_margins();
+            options := new text_options().width(100).indent(20);
+            xs := new list<string>();
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> xs.add("" + doc.canvas.x); doc.canvas.y = doc.canvas.y + 10; };
+            w.wrap("one two three four five six seven eight", options);
+            expect(xs.size() > 1, "several lines");
+            expect(xs.at(0)).should_be("20");
+            expect(xs.at(1)).should_be("0");
+        }
+    }
+
+    tests "continued" {
+        test "a continued text wraps at the full column width" {
+            // the text after "abc", the options, the lines: Courier 10 puts ten characters on a line of 60 points
+            failures := new list<string>();
+            texts := new string[] { "123456789012", "x 1234567890", "1234567890" };
+            expected := new string[] { "abc | 1234567 | 89012", "abc | x  | 1234567890", "abc | 123456 | 7890" };
+            for(i : _int64 = 0; i < sizeof(texts); i++) {
+                doc := plain_no_margins();
+                doc.canvas.font(standard_font.courier, 10);
+                options := new text_options().width(60);
+                first := new text_options().width(60).continued();
+                if(i == 2) {
+                    options.indent_all_lines(6);
+                    first.indent_all_lines(6);
+                }
+                lines := new list<string>();
+                w := new pdf_line_wrapper(doc.canvas, options);
+                w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> lines.add(t); };
+                w.wrap("abc", first);
+                w.wrap(texts[i], options);
+                if(joined(lines) != expected[i]) {
+                    failures.add(texts[i] + ": expected [" + expected[i] + "], found [" + joined(lines) + "]");
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "a continued call draws the separator before its next fragment" {
+            doc := plain();
+            doc.canvas.text("Here is some longer text ", new text_options().width(120).continued());
+            doc.canvas.text("continued");
+            expect(joined(all_texts(doc))).should_be("Here is some longer | text  | continued");
+        }
+        test "a continued segment can switch to breaking at whitespace" {
+            doc := plain();
+            width : decimal = width_just_under(doc, "a design-system");
+            doc.canvas.text("a ", new text_options().width(width).continued());
+            doc.canvas.text("design-system", new text_options().line_break(line_breaking.whitespace));
+            expect(joined(all_texts(doc))).named("the continued line keeps its blank").should_be("a  | design-system");
+        }
+    }
+
+    tests "breaks" {
+        test "by default the Unicode rules break after a hyphen and after a slash" {
+            doc := plain_no_margins();
+            expect(joined(trimmed_lines(doc, "a design-system", new text_options().width(width_just_under(doc, "a design-system"))))).should_be("a design- | system");
+            url : string = "see https://github.com/foliojs/pdfkit";
+            expect(joined(trimmed_lines(doc, url, new text_options().width(width_just_under(doc, url))))).should_be("see https://github.com/foliojs/ | pdfkit");
+        }
+        test "breaking at whitespace moves a hyphenated word and a URL to the next line whole" {
+            doc := plain_no_margins();
+            whitespace := new text_options().width(width_just_under(doc, "a design-system")).line_break(line_breaking.whitespace);
+            expect(joined(trimmed_lines(doc, "a design-system", whitespace))).named("a hyphenated word").should_be("a | design-system");
+            url : string = "see https://github.com/foliojs/pdfkit";
+            expect(joined(trimmed_lines(doc, url, new text_options().width(width_just_under(doc, url)).line_break(line_breaking.whitespace)))).named("a URL").should_be("see | https://github.com/foliojs/pdfkit");
+            soft := new text_options().width(width_just_under(doc, "a computerscreen")).line_break(line_breaking.whitespace);
+            expect(joined(trimmed_lines(doc, "a computer­screen", soft))).named("a soft hyphen still breaks, shown as a hyphen").should_be("a computer- | screen");
+            expect(joined(trimmed_lines(doc, "a computer​screen", soft))).named("a zero-width space still breaks and stays at the end").should_be("a computer​ | screen");
+            expect(joined(trimmed_lines(doc, "design-system\nnext", new text_options().width(300).line_break(line_breaking.whitespace)))).named("a line end still breaks").should_be("design-system | next");
+        }
+        test "a word that ends in a soft hyphen" {
+            doc := plain_no_margins();
+            expect(joined(trimmed_lines(doc, "Kranken­haus", new text_options().width(doc.canvas.width_of("Kranken-"))))).named("starts a paragraph when it fits with its hyphen").should_be("Kranken- | haus");
+            expect(joined(trimmed_lines(doc, "a computer­screen", new text_options().width(doc.canvas.width_of("a computer-"))))).named("stays on the line when it fits with its hyphen").should_be("a computer- | screen");
+            expect(joined(trimmed_lines(doc, "a computer­screen", new text_options().width(doc.canvas.width_of("a computer-") - 0.1)))).named("moves to the next line when its hyphen does not fit").should_be("a | computer- | screen");
+        }
+        test "the break opportunities of a text" {
+            points := pdf_chars.code_points("a-b c/d e\nf 1-2 x/3 g,) h");
+            breaks := line_breaker.breaks(points);
+            positions := new list<string>();
+            for(i : _int64 = 0; i < breaks.size(); i++) {
+                b := breaks.at(i);
+                positions.add("" + b.position + (b.required ? "!" : ""));
+            }
+            // after "a-", after "b ", after "c/", after "d ", after "e\n" (required), after "f ", not inside "1-2", not inside "x/3", after "2 ", after "3 ", not before ",)", after ") ", the end
+            expect(io_strings.join(positions, " ")).should_be("2 4 6 8 10! 12 16 20 24 25");
+        }
+    }
+
+    tests "columns_and_pages" {
+        test "the last word of a paragraph goes alone to the next column when the column is full" {
+            doc := plain_no_margins();
+            lh : decimal = doc.canvas.current_line_height(true);
+            text : string = paragraph(doc) + "\nnext";
+            options := new text_options().width(210).columns(2, 10).height(2 * lh);
+            last_words := new list<string>();
+            places := new list<string>();
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool ->
+                words := pdf_chars.words(t);
+                last_words.add(words.at(words.size() - 1));
+                places.add("" + doc.canvas.x + "," + doc.canvas.y);
+                expect(doc.canvas.y + lh <= 2 * lh, "nothing below the height of the columns");
+                doc.canvas.y = doc.canvas.y + lh;
+            };
+            w.wrap(text, options);
+            expect(joined(last_words)).should_be("word | word | lastword | next");
+            expect(places.at(2)).should_be("110,0");
+            expect(places.at(3)).should_be("110," + lh);
+        }
+        test "the last word of a paragraph goes alone to a new page when the page is full" {
+            doc := plain_no_margins();
+            lh : decimal = doc.canvas.current_line_height(true);
+            first := doc.page!!;
+            doc.canvas.y = doc.canvas.page().max_y() - 2 * lh;
+            text : string = paragraph(doc) + "\nnext";
+            options := new text_options().width(100);
+            on_first := new list<string>();
+            texts := new list<string>();
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool ->
+                on_first.add("" + (doc.page == first));
+                texts.add(pdf_chars.trim(t));
+                doc.canvas.y = doc.canvas.y + lh;
+            };
+            w.wrap(text, options);
+            expect(joined(on_first)).should_be("true | true | false | false");
+            expect(texts.at(2)).should_be("lastword");
+        }
+        test "a line narrower than a character still draws the text and returns" {
+            // without a guard the failure is a loop that never ends: the count of pages says it returned
+            failures := new list<string>();
+            names := new string[] { "columns", "column gap", "indent all lines", "character spacing" };
+            for(i : _int64 = 0; i < sizeof(names); i++) {
+                doc := plain_no_margins();
+                options := new text_options();
+                if(i == 0) { options.columns(50, 18); }
+                if(i == 1) { options.columns(3, 400); }
+                if(i == 2) { options.width(100).indent_all_lines(500); }
+                if(i == 3) { options.columns(50, 18).character_spacing(2); }
+                doc.canvas.text("hello world", options);
+                if(doc.pages.size() > 20) {
+                    failures.add(names[i] + ": " + doc.pages.size() + " pages");
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+            doc := plain_no_margins();
+            lines := new list<string>();
+            options := new text_options().width(100).columns(50, 18);
+            w := new pdf_line_wrapper(doc.canvas, options);
+            w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> lines.add(t); doc.canvas.y = doc.canvas.y + 10; };
+            w.wrap("abc", options);
+            expect(io_strings.join(lines, "")).named("every character is drawn").should_be("abc");
+        }
+        test "text that runs over the bottom margin continues on new pages with the margins of each" {
+            doc := plain();
+            options := new page_options();
+            options.size = paper.of_size(300, 200);
+            options.margins = new page_margins(20, 20, 20, 60);
+            doc.page_defaults = options;
+            doc.pages.clear();
+            doc2 := new pdf_document();
+            doc2.compress = false;
+            doc2.page_defaults = options;
+            doc2.add_page(options);
+            doc2.canvas.text_at(repeat("word ", 240), 60, 20);
+            expect(doc2.pages.size() >= 3, "at least three pages");
+            pages := texts_per_page(doc2);
+            all := new list<string>();
+            for(p : _int64 = 0; p < pages.size(); p++) {
+                for(l : _int64 = 0; l < pages.at(p).size(); l++) {
+                    expect(doc2.canvas.width_of(pages.at(p).at(l)) <= 300 - 60 - 20, "the line fits between the margins");
+                    all.add_all(pdf_chars.words(pages.at(p).at(l)));
+                }
+            }
+            expect(all.size()).should_be(240);
+            expect(doc2.canvas.x).named("the position is back at the left margin").should_be(60);
+        }
+    }
+}

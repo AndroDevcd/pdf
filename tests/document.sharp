@@ -1,0 +1,228 @@
+mod pdf_tests_document;
+
+import ( std.testing, std.io, std.time, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.document: the words of the blocks - pages and their sizes, text, shapes, images and links -
+ * the coordinates from the bottom left and from the top, the flow down a page and on to the next,
+ * and the file written as a whole.
+ */
+
+@embed("data/bee.png")
+class bee { }
+
+/** the first page's content of a document with one letter page whose block is `block` */
+def content_of(block: ()()) : string {
+    doc := pdf.document { compress(false); created(fixed_time()); page(block); };
+    return first_content(doc);
+}
+
+tests "pdf.document" {
+    tests "pages" {
+        test "page sizes and orientation" {
+            doc := pdf.document {
+                compress(false);
+                created(fixed_time());
+                page { }
+                page(a4) { }
+                page(a4).landscape() { }
+                page(300, 200) { }
+                page(letter).margins(50) { text("margins") }
+            };
+            text := doc.to_text();
+            expect(doc.pages.size()).should_be(5);
+            expect(has(object_text(text, doc.pages.at(0).dictionary.id), "/MediaBox [0 0 612 792]"), "letter");
+            expect(has(object_text(text, doc.pages.at(1).dictionary.id), "/MediaBox [0 0 595.28 841.89]"), "A4");
+            expect(has(object_text(text, doc.pages.at(2).dictionary.id), "/MediaBox [0 0 841.89 595.28]"), "A4 turned");
+            expect(has(object_text(text, doc.pages.at(3).dictionary.id), "/MediaBox [0 0 300 200]"), "a size of your own");
+            expect(doc.pages.at(4).margins.left).should_be(50);
+            expect(lines_ending(stream_text(text, doc.pages.at(4).content.id), " Tm").at(0)).named("text starts at the margins").should_be("1 0 0 1 50 733.384 Tm");
+            expect(has(object_text(text, 1), "/Count 5\n/Kids [" + doc.pages.at(0).dictionary.id + " 0 R "), "the page tree");
+        }
+        test "a page set up without a block is an empty page in its place" {
+            doc := pdf.document { compress(false); created(fixed_time()); page(a4); page { text("second") } page(a5); };
+            expect(doc.pages.size()).should_be(3);
+            expect(doc.pages.at(0).width).should_be(595.28);
+            expect(doc.pages.at(2).width).should_be(419.53);
+            expect(texts_per_page(doc).at(1).at(0)).should_be("second");
+            empty := pdf.document { created(fixed_time()); };
+            expect(empty.pages.size()).named("a document without pages gets one").should_be(1);
+        }
+        test "paper sizes by name" {
+            expect(paper.of_name("a4")!!.width).should_be(595.28);
+            expect(paper.of_name("LETTER")!!.height).should_be(792);
+            expect(paper.of_name("nothing") == null, "an unknown name");
+            expect(sizeof(paper.all())).should_be(50);
+            expect(paper.a4.landscape().width).should_be(841.89);
+        }
+        test "the words of a page outside a block are refused" {
+            expect_throws<pdf_exception>() { text("x"); };
+            expect_throws<pdf_exception>() { page { }; };
+            expect_throws<pdf_exception>() { title("x"); };
+        }
+    }
+
+    tests "coordinates" {
+        test "shapes are placed from the bottom left of the page" {
+            stream := content_of { rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0)); line(72, 660, 540, 660).width(0.5).stroke(grey); circle(300, 300, 40) };
+            expect(has(stream, "72 292 200 100 re\n/DeviceRGB cs\n0.9 0.95 1 scn\nf\n"), stream);
+            expect(has(stream, "0.5 w\n72 132 m\n540 132 l\n/DeviceGray CS\n0.5 SCN\nS\n"), stream);
+            expect(has(stream, "260 492 m\n"), "a circle around (300, 300)");
+        }
+        test "from_top() places them from the top left, as pdfkit does" {
+            doc := pdf.document { compress(false); created(fixed_time()); from_top(); page { rect(72, 400, 200, 100).fill(); text("Hi").at(72, 72) } };
+            stream := first_content(doc);
+            expect(has(stream, "72 400 200 100 re\nf\n"), stream);
+            expect(has(stream, "1 0 0 1 72 711.384 Tm"), "the top of the text 72 below the top edge");
+        }
+        test "a text's y is the top of its first line" {
+            stream := content_of { text("Hi").at(72, 720) };
+            expect(has(stream, "1 0 0 1 72 711.384 Tm"), "the baseline 8.616 below 720");
+        }
+        test "an image's corner is its bottom left" {
+            doc := pdf.document { compress(false); created(fixed_time()); page { image(bee.bytes()).at(400, 700).width(120) } };
+            expect(has(first_content(doc), "120 0 0 -117.359413 400 92 cm\n/I1 Do\n"), first_content(doc));
+            fitted := pdf.document { compress(false); created(fixed_time()); page { image(bee.bytes()).at(100, 100).fit(200, 100) } };
+            expect(has(first_content(fitted), "102.25 0 0 -100 100 692 cm"), "the box's bottom at 100: the image fills its height");
+        }
+        test "a link's rectangle is given by its bottom left corner" {
+            doc := pdf.document { compress(false); created(fixed_time()); page { link("https://example.org").at(72, 100).width(200).height(14) } };
+            expect(has(doc.to_text(), "/Rect [72 100 272 114]"), "the rectangle");
+            expect(has(doc.to_text(), "/URI (https://example.org)"), "the URL");
+        }
+        test "an SVG path is drawn in page coordinates" {
+            stream := content_of { path("M 0 0 L 100 100").stroke() };
+            expect(has(stream, "q\n1 0 0 -1 0 792 cm\n0 0 m\n100 100 l\nS\nQ\n"), stream);
+            top := new char_buffer(16);
+            doc := pdf.document { compress(false); created(fixed_time()); from_top(); page { path("M 0 0 L 100 100").stroke() } };
+            expect(has(first_content(doc), "q\n0 0 m\n100 100 l\nS\nQ\n"), first_content(doc));
+        }
+    }
+
+    tests "words" {
+        test "text with a font, size and colour" {
+            stream := content_of { text("Invoice 42").at(72, 720).font(helvetica_bold, 18).color(rgb(0.2, 0.2, 0.6)) };
+            expect(has(stream, "/DeviceRGB cs\n0.2 0.2 0.6 scn\n"), "the colour");
+            expect(has(stream, "/F2 18 Tf\n"), "Helvetica-Bold is the second font the document names");
+            expect(has(stream, "1 0 0 1 72 707.076 Tm"), "18 points: the baseline 12.924 below the top");
+        }
+        test "text flows down the page, with gaps and font changes" {
+            doc := pdf.document { compress(false); created(fixed_time()); page { text("one"); text("two"); gap(20); font(times, 10); text("three") } };
+            tms := lines_ending(first_content(doc), " Tm");
+            expect(tms.size()).should_be(3);
+            expect(number_at(tms.at(0), 5)).should_be_near(792 - 72 - 8.616, 1e-6);
+            expect(number_at(tms.at(1), 5)).should_be_near(792 - 72 - 13.872 - 8.616, 1e-6);
+            expect(number_at(tms.at(2), 5)).should_be_near(792 - 72 - 2 * 13.872 - 20 - 6.83, 1e-6);
+            expect(has(first_content(doc), "/F2 10 Tf"), "Times for the third");
+        }
+        test "text that runs over the bottom goes on to new pages" {
+            doc := pdf.document { compress(false); created(fixed_time()); page(300, 200) { text(io_strings.repeat("word ", 240)) } };
+            expect(doc.pages.size() >= 3, "at least three pages");
+            all := all_texts(doc);
+            words := new list<string>();
+            for(i : _int64 = 0; i < all.size(); i++) {
+                words.add_all(pdf_chars.words(all.at(i)));
+            }
+            expect(words.size()).should_be(240);
+        }
+        test "the settings of a text reach its options" {
+            made := new text_element("x");
+            made.width(300).align(justify).line_gap(2).word_spacing(1).character_spacing(0.5).indent(10).columns(2, 12).continued().ellipsis()
+                .break_at_whitespace().underline().strike().link("u").paragraph_gap(4).oblique().rotation(90);
+            o := made.options;
+            expect("" + o.width_set!! + " " + o.align_or_left() + " " + o.line_gap_set!! + " " + o.word_spacing_set!! + " " + o.character_spacing_set!! + " " + o.indent_set!! + " "
+                + o.columns_set!! + " " + o.column_gap_set!! + " " + o.is_continued() + " " + o.ellipsis_set!! + " " + o.line_break_or_words() + " " + o.is_underlined() + " "
+                + o.is_struck() + " " + o.link_set!! + " " + o.paragraph_gap_set!! + " " + o.oblique_set!! + " " + o.rotation_or_zero())
+                .should_be("300 justify 2 1 0.5 10 2 12 true … whitespace true true u 4 0.25 90");
+            no_wrap := new text_element("x");
+            no_wrap.no_wrap();
+            expect(no_wrap.options.line_break_or_words() == line_breaking.none);
+        }
+        test "shapes: stroke by default, fills, dashes, widths and opacity" {
+            stream := content_of {
+                line(0, 0, 10, 10);
+                rect(0, 0, 10, 10).fill(black);
+                rect(0, 0, 10, 10).fill(white).stroke(black);
+                rounded_rect(0, 0, 10, 10, 2).dash(4, 2).width(2).opacity(0.5).stroke();
+                ellipse(5, 5, 4, 2).stroke(light_grey);
+                polygon(new decimal[] { 0, 0, 10, 0, 10, 10 }).fill_even_odd(gray);
+            };
+            expect(has(stream, "0 792 m\n10 782 l\nS\n"), "a line is stroked by default");
+            expect(has(stream, "0 782 10 10 re\n/DeviceGray cs\n0 scn\nf\n"), "filled");
+            expect(has(stream, "re\n/DeviceGray cs\n1 scn\n/DeviceGray CS\n0 SCN\nB\n"), "filled and stroked");
+            expect(has(stream, "q\n/Gs1 gs\n2 w\n[4 2] 0 d\n2 782 m\n"), "opacity, width and dash before the path");
+            expect(has(stream, "/DeviceGray CS\n0.8 SCN\nS\n"), "light grey stroke");
+            expect(has(stream, "0 792 m\n10 792 l\n10 782 l\nh\n/DeviceGray cs\n0.5 scn\nf*\n"), "a polygon filled even-odd");
+        }
+        test "links to pages and to anchors" {
+            doc := pdf.document {
+                compress(false); created(fixed_time());
+                page { text("Chapter 1").anchor("ch1"); link_to_page(0).at(72, 72).width(100).height(12); go_to("ch1").at(72, 100).width(100).height(12) }
+            };
+            text := doc.to_text();
+            expect(has(text, "(ch1) [6 0 R /XYZ 72 720 null]"), "the anchor at the text");
+            expect(has(text, "/S /GoTo\n/D [6 0 R /XYZ null null null]"), "the page link");
+            expect(has(text, "/S /GoTo\n/D (ch1)"), "the anchor link");
+            expect(count_of(text, "/Subtype /Link")).should_be(2);
+        }
+        test "a document's information and settings" {
+            doc := pdf.document {
+                title("Invoice 42"); author("Sharp"); subject("s"); keywords("k"); creator("c"); created(fixed_time()); default_font(times, 11); line_gap(3);
+                page { text("x") }
+            };
+            expect(doc.title() + "|" + doc.author() + "|" + doc.subject() + "|" + doc.keywords() + "|" + doc.creator()).should_be("Invoice 42|Sharp|s|k|c");
+            expect(doc.canvas.line_gap).should_be(3);
+            expect(has(doc.to_text(), "/BaseFont /Times-Roman"), "the default font is Times");
+            expect(has(doc.to_text(), "(D:20180201000000Z)"), "the creation date");
+        }
+    }
+
+    tests "file" {
+        test "the whole file is sound" {
+            doc := pdf.document {
+                created(fixed_time()); title("Structure");
+                page {
+                    text("Hello").at(72, 720).font(helvetica_bold, 18);
+                    text(io_strings.repeat("A paragraph of text that wraps inside its width. ", 6)).at(72, 680).width(468).align(justify).font(times, 11);
+                    line(72, 660, 540, 660).width(0.5).stroke(grey);
+                    rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0));
+                    image(bee.bytes()).at(400, 700).width(120);
+                    link("https://example.org").at(72, 100).width(200).height(14);
+                }
+                page(a4).margins(50) { text("Second page") }
+            };
+            expect(failures_text(structure_problems(doc))).should_be("");
+            expect(failures_text(missing_objects(doc.to_text()))).should_be("");
+            expect(doc.pages.size()).should_be(2);
+        }
+        test "save writes the bytes to a file" {
+            target := new file("build/pdf_tests_saved.pdf");
+            bytes : _int8[] = pdf.document { created(fixed_time()); page { text("saved") } }.save(target).to_bytes();
+            expect(sizeof(target.read_bytes())).should_be(sizeof(bytes));
+            target.delete_recursively();
+        }
+        test "the sample of the README" {
+            long_text := io_strings.repeat("Sharp writes PDF files with text that is measured and wrapped, shapes, images and links. ", 4);
+            new file("build/bee.png").write_bytes(bee.bytes());
+            doc := pdf.document {
+                title("Invoice 42"); author("Sharp"); created(fixed_time());
+                page {
+                    text("Invoice 42").at(72, 720).font(helvetica_bold, 18);
+                    text(long_text).at(72, 680).width(468).align(justify).font(times, 11);
+                    line(72, 560, 540, 560).width(0.5).stroke(grey);
+                    rect(72, 400, 200, 100).fill(rgb(0.9, 0.95, 1.0));
+                    rounded_rect(300, 400, 240, 100, 12).fill(white).stroke(color("steelblue"));
+                    circle(420, 450, 30).fill(color("tomato"), 0.5);
+                    image(new file("build/bee.png")).at(440, 690).width(100);
+                    image(new file("build/bee.png")).at(72, 72).width(30).opacity(0.3);
+                    text("example.org").at(72, 380).color(color("blue")).underline().link("https://example.org");
+                }
+                page(a4).margins(50) { text("Second page, A4 with margins of 50 points.") }
+            };
+            doc.save(new file("build/sample.pdf"));
+            expect(failures_text(structure_problems(doc))).should_be("");
+            expect(count_of(doc.to_text(), "/Subtype /Image")).named("a file used twice is embedded once").should_be(2);
+        }
+    }
+}
+

@@ -1,0 +1,192 @@
+mod pdf_tests_fonts;
+
+import ( std.testing, std.io, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.fonts: the AFM metrics of the 14 standard fonts (pdfkit's afm.spec, with the glyph and kerning
+ * pair counts of the full AFM files, which this port reads whole), the WinAnsi encoding and the
+ * built-in encodings of Symbol and ZapfDingbats (standard_font.spec), the font dictionaries.
+ */
+
+/** the hex strings of the TJ operators of a document's first page, joined */
+def tj_hex(doc: pdf_document) : string {
+    stream := first_content(doc);
+    out := new char_buffer(64);
+    at : _int64 = 0;
+    while(true) {
+        start : _int64 = find(stream, "<", at);
+        if(start < 0) {
+            return out.build();
+        }
+        end : _int64 = find(stream, ">", start);
+        out.append(stream.substring(start + 1, end));
+        at = end + 1;
+    }
+    return out.build();
+}
+
+def chars(points: _int64[]) : string {
+    return pdf_chars.text_of(points);
+}
+
+def codes_text(codes: _int64[]) : string {
+    out := new char_buffer(16);
+    for(i : _int64 = 0; i < sizeof(codes); i++) {
+        if(i > 0) {
+            out.append_char(' ');
+        }
+        out.append(io_strings.int_to_hex(codes[i], 2));
+    }
+    return out.build();
+}
+
+tests "pdf.fonts" {
+    tests "metrics" {
+        test "the metrics of every standard font are read from its AFM file" {
+            // name, bbox, ascender, descender, x height, cap height, line gap, glyphs, width of space, kerning pairs, kerning of A V
+            rows := `
+                Courier-Bold -113 -250 749 801 629 -157 439 562 265 315 600 0 0
+                Courier-BoldOblique -57 -250 869 801 629 -157 439 562 265 315 600 0 0
+                Courier-Oblique -27 -250 849 805 629 -157 426 562 269 315 600 0 0
+                Courier -23 -250 715 805 629 -157 426 562 269 315 600 0 0
+                Helvetica-Bold -170 -228 1003 962 718 -207 532 718 265 315 278 2481 -80
+                Helvetica-BoldOblique -174 -228 1114 962 718 -207 532 718 265 315 278 2481 -80
+                Helvetica-Oblique -170 -225 1116 931 718 -207 523 718 231 315 278 2705 -70
+                Helvetica -166 -225 1000 931 718 -207 523 718 231 315 278 2705 -70
+                Symbol -180 -293 1090 1010 1010 -293 0 0 0 190 250 0 0
+                Times-Bold -168 -218 1000 935 683 -217 461 676 253 315 250 2242 -145
+                Times-BoldItalic -200 -218 996 921 683 -217 462 669 239 315 250 2038 -95
+                Times-Italic -169 -217 1010 883 683 -217 441 653 200 315 250 2321 -105
+                Times-Roman -168 -218 1000 898 683 -217 450 662 216 315 250 2073 -135
+                ZapfDingbats -1 -143 981 820 820 -143 0 0 0 202 278 0 0
+            `;
+            failures := new list<string>();
+            lines := io_strings.split_lines(rows);
+            seen : _int64 = 0;
+            for(i : _int64 = 0; i < lines.size(); i++) {
+                parts := io_strings.split(io_strings.trim(lines.at(i)), ' ');
+                if(parts.size() < 14) {
+                    continue;
+                }
+                seen++;
+                name : string = parts.at(0);
+                which := standard_fonts.of_name(name);
+                if(which == null) {
+                    failures.add(name + ": not a standard font name");
+                    continue;
+                }
+                font := afm_font.of(which!!);
+                found : string = font.name + " " + font.bbox[0] + " " + font.bbox[1] + " " + font.bbox[2] + " " + font.bbox[3] + " " + font.ascender + " "
+                    + font.descender + " " + font.x_height + " " + font.cap_height + " " + font.line_gap + " " + font.glyph_count() + " "
+                    + font.width_of_glyph("space") + " " + font.kern_pair_count + " " + font.kern_pair("A", "V");
+                if(found != io_strings.join(parts, " ")) {
+                    failures.add("expected " + io_strings.join(parts, " ") + "\n   found " + found);
+                }
+            }
+            expect(seen).should_be(14);
+            expect(failures_text(failures)).should_be("");
+        }
+        test "line heights" {
+            expect(pdf.line_height(standard_font.helvetica, 12)).named("Helvetica 12 with its gap").should_be_near(13.872, 1e-9);
+            f := new pdf_font(standard_font.helvetica, "F1");
+            expect(f.line_height(12, false)).named("without the gap").should_be_near(11.1, 1e-9);
+            expect(pdf.line_height(standard_font.symbol, 30)).named("Symbol takes its bbox").should_be_near(39.09, 1e-9);
+            expect(pdf.line_height(standard_font.zapf_dingbats, 30)).named("ZapfDingbats too").should_be_near(28.89, 1e-9);
+        }
+        test "widths" {
+            expect(pdf.width_of("", standard_font.helvetica, 12)).named("nothing").should_be(0);
+            expect(pdf.width_of(" ", standard_font.helvetica, 12)).named("a space").should_be_near(3.336, 1e-9);
+            expect(pdf.width_of("AV", standard_font.helvetica, 1000)).named("A and V with their kerning").should_be(667 + 667 - 70);
+            expect(pdf.width_of("AV", standard_font.courier, 1000)).named("Courier has no kerning").should_be(1200);
+        }
+    }
+
+    tests "encoding" {
+        test "WinAnsi encoding and glyph advances in Helvetica" {
+            font := afm_font.of(standard_font.helvetica);
+            expect(codes_text(font.encode("A€"))).named("the euro is 0x80").should_be("41 80");
+            glyphs := font.glyphs_for("A€");
+            expect(glyphs.at(0) + " " + glyphs.at(1)).should_be("A Euro");
+            advances := font.advances_for(font.glyphs_for("AV"));
+            expect(advances[0]).named("A with the kerning to V").should_be(597);
+            expect(advances[1]).named("V").should_be(667);
+            expect(font.glyph_of(0x2603)).named("a snowman has no glyph").should_be(".notdef");
+            expect(font.width_of_glyph(".notdef")).should_be(0);
+            expect(font.kern_pair("A", ".notdef")).should_be(0);
+        }
+        test "Symbol and ZapfDingbats map text through their own encodings" {
+            symbol := afm_font.of(standard_font.symbol);
+            g := symbol.glyphs_for("ABG");
+            expect(g.at(0) + " " + g.at(1) + " " + g.at(2)).should_be("Alpha Beta Gamma");
+            a := symbol.advances_for(g);
+            expect("" + a[0] + " " + a[1] + " " + a[2]).should_be("722 667 603");
+            expect(symbol.glyph_of(0x2603)).should_be(".notdef");
+            zapf := afm_font.of(standard_font.zapf_dingbats);
+            z := zapf.glyphs_for("!\"");
+            expect(z.at(0) + " " + z.at(1)).should_be("a1 a2");
+            za := zapf.advances_for(z);
+            expect("" + za[0] + " " + za[1]).should_be("974 961");
+            expect(codes_text(zapf.encode(chars(new _int64[] { 0x20AC, 0x80 })))).named("the euro and U+0080 are the same byte").should_be("80 80");
+            expect(zapf.glyphs_for("€").at(0)).should_be(zapf.glyphs_for(chars(new _int64[] { 0x80 })).at(0));
+        }
+        test "hyphens and spaces outside WinAnsi become their look-alikes" {
+            font := afm_font.of(standard_font.helvetica);
+            narrow := font.encode("1 0");
+            expect(codes_text(narrow)).named("a narrow no-break space is a no-break space").should_be("31 a0 30");
+            run := new pdf_font(standard_font.helvetica, "F1").encode("1 0");
+            expect(run.widths[1]).should_be(278);
+            expect(codes_text(font.encode("a‑b"))).named("a non-breaking hyphen is a hyphen").should_be("61 2d 62");
+            expect(new pdf_font(standard_font.helvetica, "F1").encode("a‑b").widths[1]).should_be(333);
+            expect(codes_text(font.encode("a€—é"))).named("what WinAnsi holds stays").should_be("61 80 97 e9");
+        }
+        test "a character WinAnsi cannot hold is one byte of 0" {
+            font := afm_font.of(standard_font.helvetica);
+            expect(codes_text(font.encode("aЖb"))).named("Cyrillic").should_be("61 00 62");
+            expect(codes_text(font.encode("a我b"))).named("Chinese").should_be("61 00 62");
+            expect(codes_text(font.encode(chars(new _int64[] { 'a', 0x1F600, 'b' })))).named("an emoji").should_be("61 00 62");
+            expect(codes_text(font.encode("a\tb\r" + chars(new _int64[] { 1 })))).named("codes below 0x10 have two digits").should_be("61 09 62 0d 01");
+        }
+        test "the bytes written after such a character keep their places" {
+            doc := plain();
+            doc.canvas.text("αγΩЭ end");
+            expect(tj_hex(doc)).should_be("0000000020656e64");
+            doc2 := plain();
+            doc2.canvas.text(chars(new _int64[] { 'a', 0x416, 'b', 0x1F600, 'c' }));
+            expect(tj_hex(doc2)).should_be("6100620063");
+        }
+        test "the standard font names" {
+            expect(standard_fonts.postscript_name(standard_font.times)).should_be("Times-Roman");
+            expect(standard_fonts.postscript_name(standard_font.helvetica_bold_oblique)).should_be("Helvetica-BoldOblique");
+            expect(standard_fonts.is_standard("Helvetica"), "Helvetica is one");
+            expect_false(standard_fonts.is_standard("Roboto"), "Roboto is not");
+            expect(standard_fonts.of_name("ZapfDingbats") == standard_font.zapf_dingbats);
+        }
+    }
+
+    tests "dictionaries" {
+        test "a font used on a page gets a Type1 dictionary and a resource name" {
+            doc := plain();
+            doc.canvas.text("Hello");
+            doc.canvas.font(standard_font.symbol).text("abg");
+            text := doc.to_text();
+            f1 := doc.font_of(standard_font.helvetica);
+            f2 := doc.font_of(standard_font.symbol);
+            expect(f1.id).should_be("F1");
+            expect(f2.id).should_be("F2");
+            expect(object_text(text, f1.dictionary!!.id)).should_be("<<\n/Type /Font\n/BaseFont /Helvetica\n/Subtype /Type1\n/Encoding /WinAnsiEncoding\n>>");
+            expect(object_text(text, f2.dictionary!!.id)).named("Symbol keeps its built-in encoding").should_be("<<\n/Type /Font\n/BaseFont /Symbol\n/Subtype /Type1\n>>");
+            expect(has(dict_text(text, 5), "/Font <<\n/F1 " + f1.dictionary!!.id + " 0 R\n/F2 " + f2.dictionary!!.id + " 0 R\n>>"), "the page's font resources");
+        }
+        test "a font set but never drawn with gets no dictionary" {
+            doc := plain();
+            doc.canvas.font(standard_font.times_bold);
+            doc.to_bytes();
+            expect(doc.font_of(standard_font.times_bold).dictionary == null, "no object");
+            expect(doc.font_of(standard_font.helvetica).dictionary == null, "the default neither");
+        }
+        test "the same font asked for twice is one object" {
+            doc := plain();
+            expect_same(doc.font_of(standard_font.courier), doc.font_of(standard_font.courier));
+        }
+    }
+}

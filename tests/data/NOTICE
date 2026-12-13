@@ -1,0 +1,4 @@
+The images in this folder are pdfkit's test images (https://github.com/foliojs/pdfkit, tests/images), used by
+the tests of this package as pdfkit's own tests use them. pdfkit is copyright (c) 2014 Devon Govett, MIT
+license; the full notice is in ../../NOTICE. The pngsuite-* files come from PngSuite (Willem van Schaik), which
+is free to use for testing.

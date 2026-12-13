@@ -1,0 +1,239 @@
+mod pdf_tests_vector;
+
+import ( std.testing, std.io, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.vector: the path operators (vector.spec), the dash pattern and its checks, transformations and
+ * what they do to annotation rectangles (annotations.spec, document.spec), rounded rectangles, and SVG
+ * paths turned into PDF curves (path.spec).
+ */
+
+/** the content stream of a document whose canvas drew `path` and stroked it */
+def path_stream(path: string) : string {
+    doc := plain();
+    doc.canvas.path(path).stroke();
+    return first_content(doc);
+}
+
+tests "pdf.vector" {
+    tests "dash" {
+        test "the dash pattern is written with its lengths and phase" {
+            failures := new list<string>();
+            names := new string[] { "a number", "two lengths", "a space", "a phase" };
+            expected := new string[] { "[2 2] 0 d", "[1 2] 0 d", "[2 10] 0 d", "[2 2] 8 d" };
+            lengths := new string[] { "38", "38", "39", "38" };
+            for(i : _int64 = 0; i < 4; i++) {
+                doc := plain();
+                doc.canvas.move_to(50, 20);
+                if(i == 0) { doc.canvas.dash(2); }
+                if(i == 1) { doc.canvas.dash(new decimal[] { 1, 2 }, 0); }
+                if(i == 2) { doc.canvas.dash(2, 10, 0); }
+                if(i == 3) { doc.canvas.dash(2, 2, 8); }
+                doc.canvas.stroke();
+                text := doc.to_text();
+                if(stream_text(text, 4) != "1 0 0 -1 0 792 cm\n50 20 m\n" + expected[i] + "\nS\n" || dict_text(text, 4) != "<<\n/Length " + lengths[i] + "\n>>") {
+                    failures.add(names[i] + ": " + stream_text(text, 4));
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "a dash length must be a positive number" {
+            doc := plain();
+            doc.canvas.dash(1);
+            doc.canvas.dash(1.5);
+            doc.canvas.dash(new decimal[] { 2, 3 }, 0);
+            doc.canvas.undash();
+            expect(has(first_content(doc), "[] 0 d"), "undash");
+            expect_throws<pdf_exception>() { doc.canvas.dash(0); };
+            expect_throws<pdf_exception>() { doc.canvas.dash(0 - 1); };
+            expect_throws<pdf_exception>() { doc.canvas.dash(new decimal[] { 2, 0, 3 }, 0); };
+            try {
+                doc.canvas.dash(0);
+            } catch(e: pdf_exception) {
+                expect(e.get_message()).should_be("dash(0) invalid, lengths must be numeric and greater than zero");
+            }
+            try {
+                doc.canvas.dash(new decimal[] { 2, 0, 3 }, 0);
+            } catch(e: pdf_exception) {
+                expect(e.get_message()).should_be("dash([2,0,3]) invalid, lengths must be numeric and greater than zero");
+            }
+        }
+    }
+
+    tests "paths" {
+        test "the path operators" {
+            doc := plain();
+            doc.canvas.move_to(10, 20).line_to(30, 40).bezier_curve_to(1, 2, 3, 4, 5, 6).quadratic_curve_to(1, 2, 3, 4).close_path()
+                .rect(1, 2, 3, 4).line_width(2).cap(line_cap.round_cap).join(line_join.bevel).miter_limit(4).fill_and_stroke().clip();
+            expect(first_content(doc)).should_be("1 0 0 -1 0 792 cm\n10 20 m\n30 40 l\n1 2 3 4 5 6 c\n1 2 3 4 v\nh\n1 2 3 4 re\n2 w\n1 J\n2 j\n4 M\nB\nW n\n");
+        }
+        test "fills, strokes and winding rules" {
+            doc := plain();
+            doc.canvas.rect(0, 0, 1, 1).fill().rect(0, 0, 1, 1).fill_even_odd().rect(0, 0, 1, 1).fill_and_stroke_even_odd().rect(0, 0, 1, 1).clip_even_odd()
+                .rect(0, 0, 1, 1).fill(pdf_color.rgb(1, 0, 0)).rect(0, 0, 1, 1).stroke(pdf_color.grey(0));
+            expect(has(first_content(doc), "re\nf\n0 0 1 1 re\nf*\n0 0 1 1 re\nB*\n0 0 1 1 re\nW* n\n0 0 1 1 re\n/DeviceRGB cs\n1 0 0 scn\nf\n0 0 1 1 re\n/DeviceGray CS\n0 SCN\nS\n"), first_content(doc));
+        }
+        test "circles, ellipses, arcs and polygons" {
+            doc := plain();
+            doc.canvas.circle(100, 100, 50);
+            expect(has(first_content(doc), "50 100 m\n50 72.385763 72.385763 50 100 50 c\n"), "a circle starts at its left and curves to its top");
+            doc2 := plain();
+            doc2.canvas.ellipse(100, 100, 50, 25);
+            expect(has(first_content(doc2), "50 100 m\n50 86.192881 72.385763 75 100 75 c\n"), "an ellipse");
+            doc3 := plain();
+            doc3.canvas.polygon(new decimal[] { 0, 0, 10, 0, 10, 10 });
+            expect(has(first_content(doc3), "0 0 m\n10 0 l\n10 10 l\nh\n"), "a polygon closes");
+            doc4 := plain();
+            doc4.canvas.arc(100, 100, 50, 0, 1.5707963267948966, false);
+            expect(has(first_content(doc4), "150 100 m\n150 127.614237 127.614237 150 100 150 c\n"), "a quarter arc is one curve");
+        }
+        test "a translation by nothing is not written" {
+            doc := plain();
+            doc.canvas.translate(0, 0);
+            expect(first_content(doc)).should_be("1 0 0 -1 0 792 cm\n");
+        }
+        test "rotate and scale are written as matrices and tracked" {
+            doc := plain();
+            doc.canvas.rotate(90, 100, 20);
+            expect(has(first_content(doc), "0 1 -1 0 120 -80 cm\n"), first_content(doc));
+            doc2 := plain();
+            doc2.canvas.scale(2, 3, 10, 10);
+            expect(has(first_content(doc2), "2 0 0 3 -10 -20 cm\n"), first_content(doc2));
+            doc3 := plain();
+            doc3.canvas.save().translate(5, 5).restore();
+            expect(doc3.canvas.ctm[4]).named("restore brings the matrix back").should_be(0);
+            expect(has(first_content(doc3), "q\n1 0 0 1 5 5 cm\nQ\n"), first_content(doc3));
+        }
+    }
+
+    tests "rounded_rect" {
+        test "the corners are curves, straight corners when the radii are zero, and a corner ends where it should" {
+            rounded := plain();
+            rounded.canvas.rounded_rect(50, 50, 100, 80, 20).stroke();
+            expect(has(first_content(rounded), " c\n"), "a Bezier curve for a rounded corner");
+            square := plain();
+            square.canvas.rounded_rect(50, 50, 100, 80, 0, 0, 0, 0).stroke();
+            expect_false(has(first_content(square), " c\n"), "no curve when every radius is zero");
+            one := plain();
+            one.canvas.rounded_rect(10, 20, 30, 40, 0, 5, 0, 0).stroke();
+            expect(has(first_content(one), " 40 25 c\n"), "the top right corner ends at (x + w, y + r)");
+            big := plain();
+            big.canvas.rounded_rect(0, 0, 10, 10, 50).stroke();
+            expect(has(first_content(big), "5 0 m\n"), "a radius larger than half the side is cut down");
+        }
+    }
+
+    tests "svg_paths" {
+        test "quadratic curves become cubic curves" {
+            failures := new list<string>();
+            paths := new string[] { "M60 540 Q60 60 540 60", "M540 60 Q60 60 60 540", "M60 540 q0 -480 480 -480", "M0 0 Q30 60 60 0 T120 0 T180 0", "M0 0 q30 60 60 0 t60 0 t60 0", "M0 0 T60 60", "M0 0 t60 60" };
+            curves := new string[] { "60 220 220 60 540 60 c", "220 60 60 220 60 540 c", "60 220 220 60 540 60 c", "140 40 160 40 180 0 c", "140 40 160 40 180 0 c", "0 0 20 20 60 60 c", "0 0 20 20 60 60 c" };
+            for(i : _int64 = 0; i < sizeof(paths); i++) {
+                if(!has(path_stream(paths[i]), curves[i])) {
+                    failures.add(paths[i] + ": " + path_stream(paths[i]));
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "smooth curves take their control point from the curve before" {
+            failures := new list<string>();
+            paths := new string[] { "M0 0 L20 0 S40 20 60 0", "M0 0 C0 20 20 20 20 0 S40 20 60 0", "M0 0 A10 10 0 0 1 20 0 S40 20 60 0", "M0 0 Q10 20 20 0 S40 20 60 0", "M0 0 Q10 20 20 0 s20 20 40 0", "M0 0 C0 20 20 20 20 0 T60 0" };
+            curves := new string[] { "20 0 40 20 60 0 c", "20 -20 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 33.333333 0 60 0 c" };
+            for(i : _int64 = 0; i < sizeof(paths); i++) {
+                if(!has(path_stream(paths[i]), curves[i])) {
+                    failures.add(paths[i] + ": " + path_stream(paths[i]));
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "arcs: a zero radius is a line, coincident ends draw nothing, flags may touch the numbers" {
+            expect(has(path_stream("M0 0 A0 10 0 0 1 20 20"), "20 20 l"), "A with rx 0");
+            expect(has(path_stream("M0 0 a10 0 0 0 1 20 20"), "20 20 l"), "a with ry 0");
+            expect_false(has(path_stream("M10 10 A0 5 0 0 1 10 10"), "10 10 l"), "an arc from and to the same point");
+            chained := path_stream("M0 0 a5 5 0 0110 10");
+            expect(has(chained, "2.761424 -2.761424 7.238576 -2.761424 10 0 c"), chained);
+            expect(has(chained, "12.761424 2.761424 12.761424 7.238576 10 10 c"), chained);
+            touching := path_stream("M0 0 a5 5 0 011-5");
+            expect(has(touching, "-0.6054 -1.72418 -0.221977 -3.641295 1 -5 c"), touching);
+        }
+        test "the basic commands and number forms parse" {
+            failures := new list<string>();
+            paths := new string[] { "M10 20 L30 40", "m10 20 l30 40", "M10 10 C20 20 40 20 50 10", "M10 10 Q30 30 50 10", "M10 10 L50 10 L30 50 Z", "M10 10 l-10-20", "M10.5 20.5 L30.5 40.5", "M10 10 l.5.5", "M1e1 2e1 L3e1 4e1", "M10 10 H50 V50 h-10 v-10" };
+            expected := new string[] { "30 40 l", "40 60 l", "20 20 40 20 50 10 c", "23.333333 23.333333 36.666667 23.333333 50 10 c", "h\n", "0 -10 l", "30.5 40.5 l", "10.5 10.5 l", "30 40 l", "40 40 l" };
+            for(i : _int64 = 0; i < sizeof(paths); i++) {
+                if(!has(path_stream(paths[i]), expected[i])) {
+                    failures.add(paths[i] + ": " + path_stream(paths[i]));
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+            commands := pdf_svg_path.parse("M0 0 a5 5 0 0110 10");
+            expect(commands.size()).should_be(2);
+            expect(commands.at(1).args.size()).should_be(7);
+            expect(commands.at(1).args.at(4)).named("the sweep flag").should_be(1);
+            expect(commands.at(1).args.at(5)).named("x after the flags").should_be(10);
+        }
+    }
+
+    tests "transformed_rectangles" {
+        test "an annotation rectangle under a rotation covers the whole turned area" {
+            doc := plain();
+            doc.canvas.rotate(90, 100, 20);
+            doc.canvas.link(100, 20, 100, 100, "http://www.example.com");
+            expect(has(doc.to_text(), "/Rect [0 672 100 772]"), "turned a quarter about its own corner");
+            doc2 := plain();
+            doc2.canvas.link(100, 20, 100, 100, "http://www.example.com");
+            expect(has(doc2.to_text(), "/Rect [100 672 200 772]"), "untransformed");
+        }
+        test "drawing on an earlier page again uses the transformation that page ends with" {
+            doc := plain();
+            options := new page_options();
+            options.size = paper.of_size(612, 600);
+            doc.add_page(options);
+            doc.canvas.translate(30, 30);
+            doc.switch_to_page(0);
+            doc.canvas.link(10, 10, 100, 20, "http://example.com");
+            expect(has(doc.to_text(), "/Rect [10 762 110 782]"), "the first page's transformation, not the second's");
+        }
+        test "the transformations saved on a page are restored on it" {
+            doc := plain();
+            doc.canvas.save().translate(50, 50);
+            options := new page_options();
+            options.size = paper.of_size(612, 600);
+            doc.add_page(options);
+            doc.canvas.save().translate(30, 30);
+            doc.switch_to_page(0);
+            doc.canvas.link(10, 10, 100, 20, "http://example.com/a");
+            doc.canvas.restore();
+            doc.canvas.link(10, 10, 100, 20, "http://example.com/b");
+            text := doc.to_text();
+            expect(has(text, "/Rect [60 712 160 732]"), "the translated link");
+            expect(has(text, "/Rect [10 762 110 782]"), "after restore");
+        }
+        test "the transformations of the page left are kept" {
+            doc := plain();
+            options := new page_options();
+            options.size = paper.of_size(612, 600);
+            doc.add_page(options);
+            doc.canvas.save().translate(30, 30);
+            doc.switch_to_page(0);
+            doc.switch_to_page(1);
+            doc.canvas.link(10, 10, 100, 20, "http://example.com/a");
+            doc.canvas.restore();
+            doc.canvas.link(10, 10, 100, 20, "http://example.com/b");
+            text := doc.to_text();
+            expect(has(text, "/Rect [40 540 140 560]"), "translated on the second page");
+            expect(has(text, "/Rect [10 570 110 590]"), "restored on the second page");
+            expect_throws<pdf_exception>() { doc.switch_to_page(5); };
+        }
+        test "a save on one page can be restored on the next" {
+            doc := plain();
+            doc.canvas.save().translate(50, 50);
+            doc.add_page();
+            doc.canvas.restore().translate(100, 100);
+            doc.switch_to_page(0);
+            doc.canvas.restore();
+            doc.canvas.link(10, 10, 100, 20, "http://example.com");
+            expect(has(doc.to_text(), "/Rect [10 762 110 782]"), "the first page's matrix after its own restore");
+        }
+    }
+}

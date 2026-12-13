@@ -1,0 +1,167 @@
+mod pdf_tests_annotations;
+
+import ( std.testing, std.io, std.time, std.data, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.annotations: links to URLs, to pages and to named destinations (annotations.spec, trailer.spec),
+ * the information dictionary, the file identifier and the XMP metadata (metadata_info.spec).
+ */
+
+/** the XMP packet of a document */
+def xmp_of(doc: pdf_document) : string {
+    text := doc.to_text();
+    start : _int64 = find(text, "<x:xmpmeta", 0);
+    end : _int64 = find(text, "</x:xmpmeta>", start);
+    return text.substring(start, end);
+}
+
+def chars(points: _int64[]) : string {
+    return pdf_chars.text_of(points);
+}
+
+tests "pdf.annotations" {
+    tests "links" {
+        test "a link to a URL is an action and an annotation on the page" {
+            doc := plain();
+            doc.canvas.text("Go to url", new text_options().link("http://www.example.com"));
+            text := doc.to_text();
+            expect(object_text(text, 7)).named("the action").should_be("<<\n/S /URI\n/URI (http://www.example.com)\n>>");
+            expect(object_text(text, 8)).named("the annotation").should_be("<<\n/Subtype /Link\n/A 7 0 R\n/Type /Annot\n/Rect [72 708.9 118.2 720]\n/Border [0 0 0]\n/F 4\n>>");
+            expect(has(dict_text(text, 6), "/Annots [8 0 R]"), "the page lists it");
+        }
+        test "a link to a page goes to its top" {
+            doc := plain();
+            doc.add_page();
+            doc.canvas.text("Go To First Page", new text_options().link_to_page(0));
+            text := doc.to_text();
+            expect(object_text(text, 10)).should_be("<<\n/S /GoTo\n/D [6 0 R /XYZ null null null]\n>>");
+            expect_throws<pdf_exception>() { doc.canvas.link_to_page(0, 0, 10, 10, 7); };
+        }
+        test "a continued text keeps its link unless told not to" {
+            doc := plain();
+            doc.canvas.text("Go to url", new text_options().link("http://www.example.com").continued());
+            doc.canvas.text("continued link");
+            expect(count_of(doc.to_text(), "/URI (http://www.example.com)")).should_be(2);
+            doc2 := plain();
+            doc2.canvas.text("Go to url", new text_options().link("http://www.example.com").continued());
+            doc2.canvas.text("no continued link", new text_options().no_link());
+            expect(count_of(doc2.to_text(), "/URI (http://www.example.com)")).should_be(1);
+        }
+        test "a link to a named destination" {
+            doc := plain();
+            doc.canvas.go_to(10, 10, 100, 20, "LINK1");
+            doc.canvas.note(10, 100, 20, 20, "a note");
+            text := doc.to_text();
+            expect(object_text(text, 7)).should_be("<<\n/S /GoTo\n/D (LINK1)\n>>");
+            expect(object_text(text, 9)).should_be("<<\n/Subtype /Text\n/Contents (a note)\n/Name /Comment\n/C [0.952941 0.87451 0.360784]\n/Type /Annot\n/Rect [10 672 30 692]\n/Border [0 0 0]\n>>");
+        }
+        test "named destinations are written in the catalog's name tree" {
+            doc := plain();
+            doc.add_named_destination("LINK1");
+            doc.add_named_destination("LINK2", "FitH", new decimal[] { 100 });
+            doc.add_named_destination("LINK3", "XYZ", new decimal[] { 36, 36, 50 });
+            doc.canvas.go_to(10, 10, 100, 20, "LINK1");
+            text := doc.to_text();
+            expect(object_text(text, 2)).should_be("<<\n/Dests <<\n  /Limits [(LINK1) (LINK3)]\n  /Names [\n    (LINK1) [6 0 R /XYZ null null null]\n    (LINK2) [6 0 R /FitH 100]\n    (LINK3) [6 0 R /XYZ 36 756 50]\n]\n>>\n>>");
+            expect(object_text(text, 6)).should_be("<<\n/Type /Page\n/Parent 1 0 R\n/MediaBox [0 0 612 792]\n/Contents 4 0 R\n/Resources 5 0 R\n/UserUnit 1\n/Annots [8 0 R]\n>>");
+            empty := plain();
+            expect(object_text(empty.to_text(), 2)).should_be("<<\n/Dests <<\n  /Names [\n]\n>>\n>>");
+        }
+    }
+
+    tests "information" {
+        test "the information dictionary points at one object per entry" {
+            doc := plain();
+            text := doc.to_text();
+            expect(object_text(text, 7)).should_be("<<\n/Producer 8 0 R\n/Creator 9 0 R\n/CreationDate 10 0 R\n>>");
+            expect(object_text(text, 8)).should_be("(Sharp pdf)");
+            expect(object_text(text, 9)).should_be("(Sharp pdf)");
+            expect(object_text(text, 10)).should_be("(D:20180201000000Z)");
+            expect(has(text, "trailer\n<<\n/Size 12\n/Root 3 0 R\n/Info 7 0 R\n/ID [<"), "the trailer");
+            expect(has(object_text(text, 3), "/Metadata 11 0 R"), "the catalog names the metadata");
+        }
+        test "title, author, subject, keywords and creator" {
+            doc := plain();
+            doc.set_title("R&D").set_author("Ada").set_subject("a subject").set_keywords("a, b").set_creator("the tests");
+            text := doc.to_text();
+            expect(object_text(text, 7)).should_be("<<\n/Producer 8 0 R\n/Creator 9 0 R\n/CreationDate 10 0 R\n/Title 11 0 R\n/Author 12 0 R\n/Subject 13 0 R\n/Keywords 14 0 R\n>>");
+            expect(object_text(text, 9)).named("the creator keeps its place").should_be("(the tests)");
+            expect(object_text(text, 11)).should_be("(R&D)");
+            expect(doc.title() + "|" + doc.author() + "|" + doc.subject() + "|" + doc.keywords() + "|" + doc.creator()).should_be("R&D|Ada|a subject|a, b|the tests");
+        }
+        test "the file identifier comes from the information" {
+            a := plain();
+            b := plain();
+            c := plain();
+            c.set_title("other");
+            id_a : string = hex.encode_bytes(a.generate_file_id());
+            expect(id_a.size()).should_be(32);
+            expect(id_a).named("the same information gives the same identifier").should_be(hex.encode_bytes(b.generate_file_id()));
+            expect(id_a != hex.encode_bytes(c.generate_file_id()), "other information gives another");
+            text := a.to_text();
+            expect(has(text, "/ID [<" + id_a + "> <" + id_a + ">]"), "written twice in the trailer");
+        }
+    }
+
+    tests "metadata" {
+        test "the information is escaped in the XMP without changing it" {
+            failures := new list<string>();
+            keys := new string[] { "Title", "Author", "Subject", "Keywords", "Creator" };
+            value : string = "R&D <draft> \"quoted\" 'text' &amp; ]]>";
+            escaped : string = "R&amp;D &lt;draft&gt; &quot;quoted&quot; &apos;text&apos; &amp;amp; ]]&gt;";
+            for(i : _int64 = 0; i < sizeof(keys); i++) {
+                doc := plain();
+                doc.set_info(keys[i], value);
+                if(!has(xmp_of(doc), escaped)) {
+                    failures.add(keys[i] + ": " + xmp_of(doc));
+                }
+                if(doc.info_text(keys[i]) != value) {
+                    failures.add(keys[i] + ": the information changed");
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "characters XML cannot hold are left out, Unicode and blanks stay" {
+            valid : string = "A\tB\nC\rD 中文 " + chars(new _int64[] { 0x1F600, ' ', 0xD7FF, 0xE000, 0xFFFD });
+            invalid : string = chars(new _int64[] { 0, 1, 8, 0x0B, 0x0C, 0x0E, 0x1F, 0xFFFE, 0xFFFF }) + "x";
+            doc := plain();
+            doc.set_title(valid + invalid);
+            expect(has(xmp_of(doc), "<rdf:li xml:lang=\"x-default\">A\tB\nC&#xD;D 中文 " + chars(new _int64[] { 0x1F600, ' ', 0xD7FF, 0xE000, 0xFFFD }) + "x</rdf:li>"), xmp_of(doc));
+            expect(doc.title()).should_be(valid + invalid);
+        }
+        test "XML of your own is kept and the latest information is written" {
+            doc := plain();
+            doc.set_title("original");
+            xml : string = "<rdf:Description rdf:about=\"\" xmlns:test=\"urn:test\"><test:value>A&amp;B</test:value></rdf:Description>";
+            doc.append_xmp(xml);
+            doc.set_title("Updated & <final>");
+            text := doc.to_text();
+            expect(has(text, xml), "the appended XML");
+            expect(has(text, "Updated &amp; &lt;final&gt;</rdf:li>"), "the latest title");
+        }
+        test "the dates of the XMP are the information's, to the second, in UTC" {
+            doc := plain();
+            doc.set_created(offset_date_time.of(2026, 1, 1, 23, 59, 59, 999000000, zone_offset.utc));
+            doc.set_modified(offset_date_time.of(2026, 1, 2, 3, 4, 5, 678000000, zone_offset.utc));
+            text := doc.to_text();
+            expect(has(text, "(D:20260101235959Z)"), "the creation date");
+            expect(has(xmp_of(doc), "<xmp:CreateDate>2026-01-01T23:59:59Z</xmp:CreateDate>"), "in the XMP");
+            expect(has(text, "(D:20260102030405Z)"), "the modification date");
+            expect(has(xmp_of(doc), "<xmp:ModifyDate>2026-01-02T03:04:05Z</xmp:ModifyDate>"), "in the XMP too");
+            plain_doc := plain();
+            expect_false(has(xmp_of(plain_doc), "xmp:ModifyDate"), "no ModifyDate without a ModDate");
+            shifted := plain();
+            shifted.set_created(offset_date_time.of(2026, 1, 2, 1, 30, 0, 0, zone_offset.of_hours(2)));
+            expect(has(shifted.to_text(), "(D:20260101233000Z)"), "another offset is turned into UTC");
+        }
+        test "the metadata stream is not compressed and names the producer" {
+            doc := new pdf_document();
+            doc.set_created(fixed_time());
+            doc.add_page();
+            text := doc.to_text();
+            expect(has(text, "/Type /Metadata\n/Subtype /XML\n/Length "), "the metadata object");
+            expect(has(text, "<pdf:Producer>Sharp pdf</pdf:Producer>"), "readable although the document is compressed");
+            expect(has(text, "<?xpacket begin=\""), "the packet header");
+        }
+    }
+}

@@ -1,0 +1,4 @@
+mod pdf_tests;
+
+/** the tests of the package: pdf.objects, pdf.fonts, pdf.wrapping, pdf.text, pdf.vector, pdf.color, pdf.images, pdf.annotations, pdf.document */
+tests "pdf" { }

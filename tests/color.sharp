@@ -1,0 +1,101 @@
+mod pdf_tests_color;
+
+import ( std.testing, std.io, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.color: colours as pdfkit normalizes them (color.spec), the colour operators written, and the
+ * opacity graphics states a page shares.
+ */
+
+/** the components as text */
+def parts(c: pdf_color?) : string {
+    if(c == null) {
+        return "null";
+    }
+    out := new char_buffer(32);
+    for(i : _int64 = 0; i < sizeof(c!!.components); i++) {
+        if(i > 0) {
+            out.append_char(' ');
+        }
+        out.append(io_strings.number_to_string(c!!.components[i]));
+    }
+    return out.build();
+}
+
+tests "pdf.color" {
+    tests "values" {
+        test "hex texts, byte triples and percentages are normalized to 0 .. 1" {
+            expect(parts(pdf_color.parse("#FFF"))).named("#FFF").should_be("1 1 1");
+            expect(parts(pdf_color.parse("#FFFFFF"))).named("#FFFFFF").should_be("1 1 1");
+            expect(parts(pdf_color.parse("#000"))).named("#000").should_be("0 0 0");
+            expect(parts(pdf_color.parse("#000000"))).named("#000000").should_be("0 0 0");
+            expect(parts(pdf_color.parse("#6F6FEF"))).named("#6F6FEF").should_be("0.43529411764705883 0.43529411764705883 0.9372549019607843");
+            expect(parts(pdf_color.of_rgb(255, 255, 255))).named("white bytes").should_be("1 1 1");
+            expect(parts(pdf_color.of_rgb(0, 0, 0))).named("black bytes").should_be("0 0 0");
+            expect(parts(pdf_color.of_rgb(128, 10, 18))).named("bytes").should_be("0.5019607843137255 0.0392156862745098 0.07058823529411765");
+            expect(parts(pdf_color.of_cmyk(128, 10, 18, 100))).named("percentages").should_be("1.28 0.1 0.18 1");
+            expect(parts(pdf_color.of_cmyk(0, 0, 0, 0))).named("no ink").should_be("0 0 0 0");
+            expect(parts(pdf_color.rgb(0.9, 0.95, 1))).named("fractions").should_be("0.9 0.95 1");
+            expect(parts(pdf_color.grey(0.5))).named("grey").should_be("0.5");
+            expect(parts(pdf_color.parse("#12"))).named("not a colour").should_be("null");
+            expect(parts(pdf_color.parse("#GGG"))).named("not hex").should_be("null");
+        }
+        test "named colours in any case" {
+            expect(parts(pdf_color.parse("red"))).should_be("1 0 0");
+            expect(parts(pdf_color.parse("Red"))).should_be("1 0 0");
+            expect(parts(pdf_color.parse("RED"))).should_be("1 0 0");
+            expect(parts(pdf_color.parse("cornflowerblue"))).should_be(parts(pdf_color.of_rgb(100, 149, 237)));
+            expect(parts(pdf_color.parse("yellowgreen"))).should_be(parts(pdf_color.of_rgb(154, 205, 50)));
+            expect(pdf_color.named_colors().size()).should_be(147);
+            expect(parts(pdf_color.parse("notacolour"))).should_be("null");
+            expect_throws<pdf_exception>() { color("notacolour"); };
+        }
+        test "the colour space follows the number of components" {
+            expect(pdf_color.grey(0.5).space()).should_be("DeviceGray");
+            expect(pdf_color.rgb(1, 0, 0).space()).should_be("DeviceRGB");
+            expect(pdf_color.cmyk(0, 1, 0.78, 0.09).space()).should_be("DeviceCMYK");
+            expect(pdf_color.rgb(1, 0, 0).same_as(pdf_color.parse("red")!!), "red is red");
+            expect_false(pdf_color.rgb(1, 0, 0).same_as(pdf_color.grey(1)), "a grey is not an rgb");
+        }
+    }
+
+    tests "operators" {
+        test "fill and stroke colours set the space and the components" {
+            doc := plain();
+            doc.canvas.fill_color(pdf_color.rgb(1, 0, 0)).stroke_color(pdf_color.cmyk(0, 1, 0.78, 0.09)).fill_color(pdf_color.grey(0.5));
+            expect(first_content(doc)).should_be("1 0 0 -1 0 792 cm\n/DeviceRGB cs\n1 0 0 scn\n/DeviceCMYK CS\n0 1 0.78 0.09 SCN\n/DeviceGray cs\n0.5 scn\n");
+        }
+        test "an opacity is a shared graphics state" {
+            doc := plain();
+            doc.canvas.fill_color(pdf_color.rgb(1, 0, 0), 0.5);
+            doc.canvas.fill_color(pdf_color.rgb(0, 1, 0), 0.5);
+            doc.canvas.stroke_color(pdf_color.rgb(0, 0, 1), 0.25);
+            doc.canvas.opacity(0.3);
+            text := doc.to_text();
+            state := doc.opacity_state(0.5, 0 - 1);
+            expect(object_text(text, state.id)).should_be("<<\n/Type /ExtGState\n/ca 0.5\n>>");
+            expect(doc.opacity_registry.size()).named("three different states").should_be(3);
+            expect(has(first_content(doc), "1 0 0 scn\n/Gs1 gs\n/DeviceRGB cs\n0 1 0 scn\n/Gs1 gs\n"), "the same opacity is the same state");
+            expect(has(first_content(doc), "/Gs2 gs\n/Gs3 gs\n"), "then the stroke's and the shared one");
+            expect(object_text(text, doc.opacity_state(0 - 1, 0.25).id)).should_be("<<\n/Type /ExtGState\n/CA 0.25\n>>");
+            expect(object_text(text, doc.opacity_state(0.3, 0.3).id)).should_be("<<\n/Type /ExtGState\n/ca 0.3\n/CA 0.3\n>>");
+            expect(has(dict_text(text, 5), "/ExtGState <<\n/Gs1 " + state.id + " 0 R\n/Gs2 "), "the page's resources name them");
+        }
+        test "an opacity outside 0 .. 1 is clamped" {
+            doc := plain();
+            doc.canvas.fill_opacity(0 - 0.5);
+            doc.canvas.stroke_opacity(1.5);
+            expect(doc.opacity_state(0, 0 - 1).data.member("ca")!!.number).should_be(0);
+            expect(doc.opacity_state(0 - 1, 1).data.member("CA")!!.number).should_be(1);
+            expect(doc.opacity_registry.size()).should_be(2);
+        }
+        test "the fill colour is set again on a new page for wrapped text" {
+            doc := plain();
+            doc.canvas.fill_color(pdf_color.rgb(1, 0, 0));
+            doc.canvas.y = doc.canvas.page().max_y() - 5;
+            doc.canvas.text("one two", new text_options().width(300));
+            expect(doc.pages.size()).should_be(2);
+            expect(has(stream_text(doc.to_text(), doc.pages.at(1).content.id), "/DeviceRGB cs\n1 0 0 scn\n"), "the second page sets the colour");
+        }
+    }
+}

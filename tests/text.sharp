@@ -1,0 +1,371 @@
+mod pdf_tests_text;
+
+import ( std.testing, std.io, std.math, pdf, pdf_tests_helpers )
+
+/**
+ * pdf.text: the operators a text becomes (text.spec): the exact content streams, word spacing, justified
+ * gaps, alignment, underlines and strikes with their widths and places, baselines, the metrics of
+ * Symbol and ZapfDingbats, measuring without drawing.
+ */
+
+/** the x of the first `m` and of the first `l` of the content stream, as text */
+def underline_span(doc: pdf_document) : string {
+    stream := first_content(doc);
+    moves := lines_ending(stream, " m");
+    lines := lines_ending(stream, " l");
+    return word(moves.at(0), 0) + " -> " + word(lines.at(0), 0);
+}
+
+/** the y numbers of the `Tm` operators */
+def tm_ys(doc: pdf_document) : list<string> {
+    result := new list<string>();
+    tms := lines_ending(first_content(doc), " Tm");
+    for(i : _int64 = 0; i < tms.size(); i++) {
+        result.add(word(tms.at(i), 5));
+    }
+    return result;
+}
+
+/** the x numbers of the `Tm` operators */
+def tm_xs(doc: pdf_document) : list<decimal> {
+    result := new list<decimal>();
+    tms := lines_ending(first_content(doc), " Tm");
+    for(i : _int64 = 0; i < tms.size(); i++) {
+        result.add(number_at(tms.at(i), 4));
+    }
+    return result;
+}
+
+/** the first `w` and the first `m` of a text drawn with `options` at (72, 72): thickness and y */
+def underline_of(options: text_options) : decimal[] {
+    doc := plain();
+    doc.canvas.text_at("hello", 72, 72, options.underline());
+    stream := first_content(doc);
+    return new decimal[] { number_at(lines_ending(stream, " w").at(0), 0), number_at(lines_ending(stream, " m").at(0), 1) };
+}
+
+def near(a: decimal, b: decimal, slack: decimal) : bool {
+    return abs(a - b) <= slack;
+}
+
+tests "pdf.text" {
+    tests "operators" {
+        test "a line past the right margin is drawn as one line" {
+            doc := plain();
+            doc.canvas.text_at("simple text", 600, 20);
+            text := doc.to_text();
+            expect(dict_text(text, 4)).should_be("<<\n/Length 117\n>>");
+            expect(first_content(doc)).should_be("1 0 0 -1 0 792 cm\nq\n1 0 0 -1 0 792 cm\nBT\n1 0 0 1 600 763.384 Tm\n/F1 12 Tf\n[<73696d706c65207465> 30 <7874> 0] TJ\nET\nQ\n");
+        }
+        test "a width too thin for a single character gives one character per line" {
+            doc := plain();
+            doc.canvas.text_at("simple text", 10, 10, new text_options().width(2));
+            expect(doc.pages.size()).named("no page is added").should_be(1);
+            expected := new char_buffer(800);
+            expected.append("1 0 0 -1 0 792 cm\n");
+            hexes := new string[] { "73", "69", "6d", "70", "6c", "65", "2074", "65", "78", "74" };
+            y : decimal = 773.384;
+            for(i : _int64 = 0; i < sizeof(hexes); i++) {
+                expected.append("q\n1 0 0 -1 0 792 cm\nBT\n1 0 0 1 10 " + pdf_number.text(y) + " Tm\n/F1 12 Tf\n[<" + hexes[i] + "> 0] TJ\nET\nQ\n");
+                y = y - 13.872;
+            }
+            expect(first_content(doc)).should_be(expected.build());
+            expect(dict_text(doc.to_text(), 4)).should_be("<<\n/Length 738\n>>");
+        }
+        test "word spacing keeps consecutive line breaks and collapses blanks within a line" {
+            with_spacing := plain();
+            with_spacing.canvas.text_at("Test\n\nText", 100, 300, new text_options().word_spacing(5));
+            without := plain();
+            without.canvas.text_at("Test\n\nText", 100, 300);
+            expect(io_strings.join(tm_ys(with_spacing), " ")).should_be(io_strings.join(tm_ys(without), " "));
+            expect(tm_ys(with_spacing).size()).should_be(2);
+            doc := plain();
+            doc.canvas.text("one   two", new text_options().word_spacing(5));
+            expect(has(first_content(doc), "[<6f6e65> -694.666667 <7477> 10 <6f> -694.666667] TJ"), "each word on its own, one gap apart");
+        }
+        test "justified text with negative word spacing squeezes a line into the width" {
+            doc := plain();
+            doc.canvas.text_at("aaaa aaaa aaaa aaaa", 50, 50, new text_options().width(85).align(text_align.justify).word_spacing(0 - 2));
+            // gaps of (85 - 80.064) / 2 = 2.468, about 205.67 units at 12pt
+            expect(has(first_content(doc), "[<61616161> -205.666667 <61616161> -205.666667 <61616161> -205.666667] TJ"), "three words on the first line");
+        }
+        test "a tab or a carriage return keeps the characters after it" {
+            doc := plain();
+            doc.canvas.text("a\tb\rc", new text_options().line_break(line_breaking.none));
+            expect(all_texts(doc).at(0)).should_be("a\tb\rc");
+        }
+        test "simple content and a destination" {
+            doc := plain();
+            doc.canvas.text("simple text", new text_options().destination("anchor"));
+            expect(all_texts(doc).at(0)).should_be("simple text");
+            expect(has(doc.to_text(), "(anchor) [6 0 R /XYZ 72 720 null]"), "the destination at the text's place");
+        }
+        test "a text drawn without line breaks with a decoration or a link" {
+            failures := new list<string>();
+            names := new string[] { "underline", "strike", "link", "go to" };
+            for(i : _int64 = 0; i < sizeof(names); i++) {
+                options := new text_options().line_break(line_breaking.none);
+                if(i == 0) { options.underline(); }
+                if(i == 1) { options.strike(); }
+                if(i == 2) { options.link("http://example.com/"); }
+                if(i == 3) { options.go_to("anchor"); }
+                doc := plain();
+                doc.canvas.text_at("no line break", 50, 50, options);
+                if(all_texts(doc).at(0) != "no line break") {
+                    failures.add(names[i]);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "stroked and filled text set the render mode" {
+            doc := plain();
+            doc.canvas.text("outlined", new text_options().outlined());
+            expect(has(first_content(doc), "/F1 12 Tf\n1 Tr\n"), "mode 1 for a stroke");
+            doc2 := plain();
+            doc2.canvas.text("both", new text_options().filled_and_outlined().character_spacing(2).horizontal_scaling(80));
+            expect(has(first_content(doc2), "2 Tr\n2 Tc\n80 Tz\n"), "mode 2, the spacing and the scaling");
+        }
+    }
+
+    tests "decorations" {
+        test "an underline spans the wrapped text with each spacing counted once" {
+            failures := new list<string>();
+            names := new string[] { "character spacing", "word spacing" };
+            ends := new string[] { "184.74", "138.74" };
+            for(i : _int64 = 0; i < 2; i++) {
+                options := new text_options().width(400).underline();
+                if(i == 0) { options.character_spacing(4); } else { options.word_spacing(5); }
+                doc := plain();
+                bounds := doc.canvas.bounds_of("Hello big world", 50, 50, options);
+                doc.canvas.text_at("Hello big world", 50, 50, options);
+                if(io_strings.fixed_to_string(bounds.width, 2) != io_strings.fixed_to_string(io_strings.parse_number(ends[i]) - 50, 2)) {
+                    failures.add(names[i] + ": bounds width " + bounds.width);
+                }
+                span : string = underline_span(doc);
+                if(!span.starts_with("50 -> " + ends[i])) {
+                    failures.add(names[i] + ": underline " + span);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "bounds with word spacing keep consecutive line breaks" {
+            doc := plain();
+            expect(doc.canvas.bounds_of("Test\n\nText", doc.canvas.x, doc.canvas.y, new text_options().word_spacing(5)).height)
+                .should_be(doc.canvas.bounds_of("Test\n\nText", doc.canvas.x, doc.canvas.y, new text_options()).height);
+        }
+        test "bounds without line breaks include the word spacing, as the underline does" {
+            doc := plain();
+            options := new text_options().line_break(line_breaking.none).underline().word_spacing(5);
+            bounds := doc.canvas.bounds_of("Hello big world", 50, 50, options);
+            doc.canvas.text_at("Hello big world", 50, 50, options);
+            expect(io_strings.fixed_to_string(bounds.width, 2)).should_be("88.74");
+            expect(underline_span(doc).starts_with("50 -> 138.74"), "the underline reaches 138.74");
+        }
+        test "centred and right aligned text underlines the drawn text" {
+            failures := new list<string>();
+            aligns := new text_align[] { text_align.center, text_align.center, text_align.right };
+            starts := new string[] { "182.628", "205.628", "361.256" };
+            ends := new string[] { "317.372", "294.372", "450" };
+            for(i : _int64 = 0; i < 3; i++) {
+                options := new text_options().width(400).align(aligns[i]).underline();
+                if(i == 0) { options.character_spacing(4); } else { options.word_spacing(5); }
+                doc := plain();
+                doc.canvas.text_at("Hello big world", 50, 50, options);
+                span : string = underline_span(doc);
+                from : string = word(span, 0);
+                to : string = word(span, 2);
+                if(!from.starts_with(starts[i]) || !to.starts_with(ends[i])) {
+                    failures.add("row " + i + ": " + span);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "the thickness and offset of underlines and strikes" {
+            plain_line := underline_of(new text_options());
+            expect(plain_line[0]).named("the default thickness at 12 points").should_be(1);
+            thick := underline_of(new text_options().decoration_thickness(3));
+            expect(thick[0]).should_be(3);
+            expect(thick[1]).named("a thicker line stays inside the line box").should_be_near(plain_line[1] - 2, 1e-5);
+            expect(underline_of(new text_options().underline_offset(2))[1]).named("moved down").should_be_near(plain_line[1] + 2, 1e-5);
+            expect(underline_of(new text_options().underline_offset(0 - 2))[1]).named("moved up").should_be_near(plain_line[1] - 2, 1e-5);
+            doc := plain();
+            doc.canvas.text_at("hello", 72, 72, new text_options().underline().strike().decoration_thickness(3).underline_offset(2));
+            stream := first_content(doc);
+            widths := lines_ending(stream, " w");
+            expect(widths.at(0) + "," + widths.at(1)).should_be("3 w,3 w");
+            expect(number_at(lines_ending(stream, " m").at(1), 1)).named("the strike is halfway down the line, the offset does not move it").should_be_near(72 + doc.canvas.current_line_height(false) / 2, 1e-5);
+        }
+        test "a decoration follows the baseline option" {
+            top := plain();
+            top.canvas.text_at("baseline", 50, 50, new text_options().line_break(line_breaking.none).underline().baseline(text_baseline.top));
+            alphabetic := plain();
+            alphabetic.canvas.text_at("baseline", 50, 50, new text_options().line_break(line_breaking.none).underline().baseline(text_baseline.alphabetic));
+            ascent : decimal = top.canvas.current_font.ascender() / 1000 * 12;
+            expect(number_at(lines_ending(first_content(alphabetic), " m").at(0), 1)).should_be_near(number_at(lines_ending(first_content(top), " m").at(0), 1) - ascent, 1e-5);
+        }
+        test "Symbol and ZapfDingbats take their ascent and descent from the font box" {
+            failures := new list<string>();
+            fonts := new standard_font[] { standard_font.symbol, standard_font.zapf_dingbats };
+            ascenders := new decimal[] { 1010, 820 };
+            descenders := new decimal[] { 0 - 293, 0 - 143 };
+            for(i : _int64 = 0; i < 2; i++) {
+                doc := plain();
+                doc.canvas.font(fonts[i]).font_size(30);
+                expected_height : decimal = (ascenders[i] - descenders[i]) / 1000 * 30;
+                if(!near(doc.canvas.current_line_height(false), expected_height, 1e-5) || !near(doc.canvas.current_line_height(true), expected_height, 1e-5)) {
+                    failures.add("" + fonts[i] + ": line height " + doc.canvas.current_line_height(true));
+                }
+                doc.canvas.text_at("h", 50, 100, new text_options().line_break(line_breaking.none).underline());
+                ys := tm_ys(doc);
+                if(ys.size() != 1 || !near(io_strings.parse_number(ys.at(0)), 792 - (100 + ascenders[i] / 1000 * 30), 1e-5)) {
+                    failures.add("" + fonts[i] + ": Tm y " + io_strings.join(ys, " "));
+                }
+                move_y : decimal = number_at(lines_ending(first_content(doc), " m").at(0), 1);
+                if(!near(move_y, 100 + expected_height - 3, 1e-5)) {
+                    failures.add("" + fonts[i] + ": underline y " + move_y);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+    }
+
+    tests "drawn_width" {
+        test "centring ignores the blank at the end of a wrapped line" {
+            doc := plain();
+            doc.canvas.text_at("aaa bbb", 72, 72, new text_options().width(30).align(text_align.center));
+            xs := tm_xs(doc);
+            expect(xs.size()).should_be(2);
+            expect(xs.at(0)).should_be_near(72 + (30 - doc.canvas.width_of("aaa")) / 2, 0.01);
+            expect(xs.at(1)).should_be_near(72 + (30 - doc.canvas.width_of("bbb")) / 2, 0.01);
+            doc2 := plain();
+            options := new text_options().width(200).align(text_align.center).character_spacing(4);
+            doc2.canvas.text_at("hello world this is a long line of text that wraps here", 72, 72, options);
+            first := all_texts(doc2).at(0);
+            expect(tm_xs(doc2).at(0)).named("with character spacing").should_be_near(72 + (200 - doc2.canvas.width_of(pdf_chars.trim_end(first), options)) / 2, 0.01);
+        }
+        test "centred and right aligned text counts one gap for a hyphenated word" {
+            failures := new list<string>();
+            aligns := new text_align[] { text_align.center, text_align.right };
+            for(i : _int64 = 0; i < 2; i++) {
+                doc := plain();
+                doc.canvas.text_at("a well-known fact", 72, 72, new text_options().width(300).align(aligns[i]).word_spacing(5).underline());
+                width : decimal = doc.canvas.width_of("a well-known fact") + 2 * 5;
+                expected_x : decimal = 72 + (300 - width) / 2;
+                if(i == 1) {
+                    expected_x = 72 + 300 - width;
+                }
+                x : decimal = tm_xs(doc).at(0);
+                stream := first_content(doc);
+                from : decimal = number_at(lines_ending(stream, " m").at(0), 0);
+                to : decimal = number_at(lines_ending(stream, " l").at(0), 0);
+                if(!near(x, expected_x, 0.01) || !near(from, x, 0.01) || !near(to, x + width, 0.01)) {
+                    failures.add("" + aligns[i] + ": x " + x + " underline " + from + " -> " + to + ", expected " + expected_x);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "a justified underline stays inside the line" {
+            doc := plain();
+            doc.canvas.text_at("a well-known and well-known fact about well-known things", 72, 72, new text_options().width(200).align(text_align.justify).underline());
+            expect(number_at(lines_ending(first_content(doc), " l").at(0), 0)).should_be_near(72 + 200, 0.5);
+        }
+        test "an underline stops at the last glyph, with and without word spacing" {
+            failures := new list<string>();
+            spacings := new decimal[] { 0, 5 };
+            for(i : _int64 = 0; i < 2; i++) {
+                doc := plain();
+                doc.canvas.text_at("hello world this is a long line of text that wraps here", 72, 72, new text_options().width(150).underline().word_spacing(spacings[i]));
+                visible : string = pdf_chars.trim(first_wrapped_line("hello world this is a long line of text that wraps here", new text_options().width(150).word_spacing(spacings[i])));
+                gaps : _int64 = pdf_chars.words(visible).size() - 1;
+                to : decimal = number_at(lines_ending(first_content(doc), " l").at(0), 0);
+                if(!near(to, 72 + doc.canvas.width_of(visible) + gaps * spacings[i], 0.01)) {
+                    failures.add("word spacing " + spacings[i] + ": underline ends at " + to);
+                }
+            }
+            expect(failures_text(failures)).should_be("");
+        }
+        test "an underline runs on into a continued segment" {
+            doc := plain();
+            doc.canvas.text_at("hello ", 72, 72, new text_options().width(300).underline().continued());
+            doc.canvas.text("world", new text_options().underline());
+            stream := first_content(doc);
+            first_to : decimal = number_at(lines_ending(stream, " l").at(0), 0);
+            second_from : decimal = number_at(lines_ending(stream, " m").at(1), 0);
+            expect(first_to).should_be_near(second_from, 0.01);
+        }
+        test "an underline keeps the trailing blank without line breaks" {
+            doc := plain();
+            doc.canvas.text_at("hello ", 72, 72, new text_options().line_break(line_breaking.none).underline());
+            expect(number_at(lines_ending(first_content(doc), " l").at(0), 0)).should_be_near(72 + doc.canvas.width_of("hello "), 0.01);
+        }
+        test "a continued segment counts each gap once with word spacing" {
+            doc := plain();
+            doc.canvas.text_at("a b ", 72, 72, new text_options().width(300).word_spacing(5).continued());
+            doc.canvas.text("c", new text_options().word_spacing(5));
+            xs := tm_xs(doc);
+            expect(xs.at(1) - xs.at(0)).should_be_near(doc.canvas.width_of("a b ") + 2 * 5, 0.01);
+        }
+        test "a line of only blanks has no width" {
+            doc := plain();
+            expect(doc.canvas.text_layout.drawn_width("   ", 0, new text_options())).should_be(0);
+            expect(doc.canvas.text_layout.drawn_width("   ", 5, new text_options())).should_be(0);
+        }
+    }
+
+    tests "measuring" {
+        test "measuring a height after a continued text does not draw the measured text" {
+            doc := plain();
+            doc.canvas.text_at("abc", 0, 0, new text_options().continued());
+            doc.canvas.height_of("X", new text_options());
+            texts := all_texts(doc);
+            expect(io_strings.join(texts, "")).should_be("abc");
+        }
+        test "measuring a height after a finished text does not draw it either" {
+            doc := plain();
+            doc.canvas.text_at("abc", 0, 0);
+            doc.canvas.height_of("X", new text_options());
+            expect(io_strings.join(all_texts(doc), "")).should_be("abc");
+        }
+        test "a continued measurement still lets the next text be drawn" {
+            doc := plain();
+            doc.canvas.text_at("abc", 0, 0, new text_options().continued());
+            doc.canvas.height_of("X", new text_options().continued());
+            doc.canvas.text("def");
+            expect(has(io_strings.join(all_texts(doc), " "), "abc") && has(io_strings.join(all_texts(doc), " "), "def"), "abc and def are drawn");
+        }
+        test "a measurement without line breaks keeps the next text's position" {
+            doc := plain();
+            next_x : decimal = doc.canvas.width_of("abc");
+            doc.canvas.text_at("abc", 0, 0, new text_options().continued());
+            doc.canvas.height_of("X", new text_options().line_break(line_breaking.none));
+            doc.canvas.text("def");
+            xs := tm_xs(doc);
+            expect(xs.at(0)).should_be(0);
+            expect(xs.at(1)).should_be_near(next_x, 1e-6);
+            expect(io_strings.join(all_texts(doc), "")).should_be("abcdef");
+        }
+        test "a height is the lines times the line height" {
+            doc := plain();
+            lh : decimal = doc.canvas.current_line_height(true);
+            expect(doc.canvas.height_of("one line", new text_options().width(300))).should_be_near(lh, 1e-9);
+            expect(doc.canvas.height_of("one\ntwo\nthree", new text_options().width(300).line_gap(2))).should_be_near(3 * (lh + 2), 1e-9);
+            expect(doc.canvas.height_of("one\ntwo", new text_options())).named("without a width the right margin bounds the text").should_be_near(2 * lh, 1e-9);
+        }
+        test "bounded text with an ellipsis is still drawn whole when it fits its own bounds" {
+            doc := plain();
+            bounds := doc.canvas.bounds_of("New york", doc.canvas.x, doc.canvas.y, new text_options());
+            doc.canvas.text("New york", new text_options().ellipsis().width(bounds.width).height(bounds.height));
+            expect(all_texts(doc).at(0)).should_be("New york");
+        }
+    }
+}
+
+/** the first line a wrapper makes of `text` with `options` on a plain document */
+def first_wrapped_line(text: string, options: text_options) : string {
+    doc := plain();
+    lines := new list<string>();
+    w := new pdf_line_wrapper(doc.canvas, options);
+    w.on_line = { t: string, o: text_options, wr: pdf_line_wrapper?, c: bool -> lines.add(t); doc.canvas.y = doc.canvas.y + doc.canvas.current_line_height(true); };
+    w.wrap(text, options);
+    return lines.at(0);
+}
