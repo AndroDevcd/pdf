@@ -22,11 +22,11 @@ tests "pdf.vector" {
             names := new string[] { "a number", "two lengths", "a space", "a phase" };
             expected := new string[] { "[2 2] 0 d", "[1 2] 0 d", "[2 10] 0 d", "[2 2] 8 d" };
             lengths := new string[] { "38", "38", "39", "38" };
-            for(i : _int64 = 0; i < 4; i++) {
+            for(i : long = 0; i < 4; i++) {
                 doc := plain();
                 doc.canvas.move_to(50, 20);
                 if(i == 0) { doc.canvas.dash(2); }
-                if(i == 1) { doc.canvas.dash(new decimal[] { 1, 2 }, 0); }
+                if(i == 1) { doc.canvas.dash(new double[] { 1, 2 }, 0); }
                 if(i == 2) { doc.canvas.dash(2, 10, 0); }
                 if(i == 3) { doc.canvas.dash(2, 2, 8); }
                 doc.canvas.stroke();
@@ -41,19 +41,19 @@ tests "pdf.vector" {
             doc := plain();
             doc.canvas.dash(1);
             doc.canvas.dash(1.5);
-            doc.canvas.dash(new decimal[] { 2, 3 }, 0);
+            doc.canvas.dash(new double[] { 2, 3 }, 0);
             doc.canvas.undash();
             expect(has(first_content(doc), "[] 0 d"), "undash");
             expect_throws<pdf_exception>() { doc.canvas.dash(0); };
             expect_throws<pdf_exception>() { doc.canvas.dash(0 - 1); };
-            expect_throws<pdf_exception>() { doc.canvas.dash(new decimal[] { 2, 0, 3 }, 0); };
+            expect_throws<pdf_exception>() { doc.canvas.dash(new double[] { 2, 0, 3 }, 0); };
             try {
                 doc.canvas.dash(0);
             } catch(e: pdf_exception) {
                 expect(e.get_message()).should_be("dash(0) invalid, lengths must be numeric and greater than zero");
             }
             try {
-                doc.canvas.dash(new decimal[] { 2, 0, 3 }, 0);
+                doc.canvas.dash(new double[] { 2, 0, 3 }, 0);
             } catch(e: pdf_exception) {
                 expect(e.get_message()).should_be("dash([2,0,3]) invalid, lengths must be numeric and greater than zero");
             }
@@ -81,7 +81,7 @@ tests "pdf.vector" {
             doc2.canvas.ellipse(100, 100, 50, 25);
             expect(has(first_content(doc2), "50 100 m\n50 86.192881 72.385763 75 100 75 c\n"), "an ellipse");
             doc3 := plain();
-            doc3.canvas.polygon(new decimal[] { 0, 0, 10, 0, 10, 10 });
+            doc3.canvas.polygon(new double[] { 0, 0, 10, 0, 10, 10 });
             expect(has(first_content(doc3), "0 0 m\n10 0 l\n10 10 l\nh\n"), "a polygon closes");
             doc4 := plain();
             doc4.canvas.arc(100, 100, 50, 0, 1.5707963267948966, false);
@@ -128,7 +128,7 @@ tests "pdf.vector" {
             failures := new list<string>();
             paths := new string[] { "M60 540 Q60 60 540 60", "M540 60 Q60 60 60 540", "M60 540 q0 -480 480 -480", "M0 0 Q30 60 60 0 T120 0 T180 0", "M0 0 q30 60 60 0 t60 0 t60 0", "M0 0 T60 60", "M0 0 t60 60" };
             curves := new string[] { "60 220 220 60 540 60 c", "220 60 60 220 60 540 c", "60 220 220 60 540 60 c", "140 40 160 40 180 0 c", "140 40 160 40 180 0 c", "0 0 20 20 60 60 c", "0 0 20 20 60 60 c" };
-            for(i : _int64 = 0; i < sizeof(paths); i++) {
+            for(i : long = 0; i < sizeof(paths); i++) {
                 if(!has(path_stream(paths[i]), curves[i])) {
                     failures.add(paths[i] + ": " + path_stream(paths[i]));
                 }
@@ -139,7 +139,7 @@ tests "pdf.vector" {
             failures := new list<string>();
             paths := new string[] { "M0 0 L20 0 S40 20 60 0", "M0 0 C0 20 20 20 20 0 S40 20 60 0", "M0 0 A10 10 0 0 1 20 0 S40 20 60 0", "M0 0 Q10 20 20 0 S40 20 60 0", "M0 0 Q10 20 20 0 s20 20 40 0", "M0 0 C0 20 20 20 20 0 T60 0" };
             curves := new string[] { "20 0 40 20 60 0 c", "20 -20 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 40 20 60 0 c", "20 0 33.333333 0 60 0 c" };
-            for(i : _int64 = 0; i < sizeof(paths); i++) {
+            for(i : long = 0; i < sizeof(paths); i++) {
                 if(!has(path_stream(paths[i]), curves[i])) {
                     failures.add(paths[i] + ": " + path_stream(paths[i]));
                 }
@@ -160,7 +160,7 @@ tests "pdf.vector" {
             failures := new list<string>();
             paths := new string[] { "M10 20 L30 40", "m10 20 l30 40", "M10 10 C20 20 40 20 50 10", "M10 10 Q30 30 50 10", "M10 10 L50 10 L30 50 Z", "M10 10 l-10-20", "M10.5 20.5 L30.5 40.5", "M10 10 l.5.5", "M1e1 2e1 L3e1 4e1", "M10 10 H50 V50 h-10 v-10" };
             expected := new string[] { "30 40 l", "40 60 l", "20 20 40 20 50 10 c", "23.333333 23.333333 36.666667 23.333333 50 10 c", "h\n", "0 -10 l", "30.5 40.5 l", "10.5 10.5 l", "30 40 l", "40 40 l" };
-            for(i : _int64 = 0; i < sizeof(paths); i++) {
+            for(i : long = 0; i < sizeof(paths); i++) {
                 if(!has(path_stream(paths[i]), expected[i])) {
                     failures.add(paths[i] + ": " + path_stream(paths[i]));
                 }

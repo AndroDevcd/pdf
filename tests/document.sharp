@@ -120,7 +120,7 @@ tests "pdf.document" {
             expect(doc.pages.size() >= 3, "at least three pages");
             all := all_texts(doc);
             words := new list<string>();
-            for(i : _int64 = 0; i < all.size(); i++) {
+            for(i : long = 0; i < all.size(); i++) {
                 words.add_all(pdf_chars.words(all.at(i)));
             }
             expect(words.size()).should_be(240);
@@ -145,7 +145,7 @@ tests "pdf.document" {
                 rect(0, 0, 10, 10).fill(white).stroke(black);
                 rounded_rect(0, 0, 10, 10, 2).dash(4, 2).width(2).opacity(0.5).stroke();
                 ellipse(5, 5, 4, 2).stroke(light_grey);
-                polygon(new decimal[] { 0, 0, 10, 0, 10, 10 }).fill_even_odd(gray);
+                polygon(new double[] { 0, 0, 10, 0, 10, 10 }).fill_even_odd(gray);
             };
             expect(has(stream, "0 792 m\n10 782 l\nS\n"), "a line is stroked by default");
             expect(has(stream, "0 782 10 10 re\n/DeviceGray cs\n0 scn\nf\n"), "filled");
@@ -197,7 +197,7 @@ tests "pdf.document" {
         }
         test "save writes the bytes to a file" {
             target := new file("build/pdf_tests_saved.pdf");
-            bytes : _int8[] = pdf.document { created(fixed_time()); page { text("saved") } }.save(target).to_bytes();
+            bytes : char[] = pdf.document { created(fixed_time()); page { text("saved") } }.save(target).to_bytes();
             expect(sizeof(target.read_bytes())).should_be(sizeof(bytes));
             target.delete_recursively();
         }

@@ -9,7 +9,7 @@ import ( std.testing, std.io, std.compress, std.time, pdf, pdf_tests_helpers )
  */
 
 /** a text made of code points, for the characters a source file should not hold */
-def chars(points: _int64[]) : string {
+def chars(points: long[]) : string {
     return pdf_chars.text_of(points);
 }
 
@@ -23,7 +23,7 @@ tests "pdf.objects" {
             expect(pdf_writer.text_of(pdf_value.of_text("test"))).named("a text").should_be("(test)");
             unicode := pdf_writer.text_of(pdf_value.of_text("αβγδ"));
             expect(unicode.size()).named("a text outside ASCII is UTF-16 with a byte order mark: 2 + 2 + 8 bytes").should_be(12);
-            expect((unicode.at(1).value & 255) == 0xFE && (unicode.at(2).value & 255) == 0xFF, "the byte order mark");
+            expect((unicode.at(1) & 255) == 0xFE && (unicode.at(2) & 255) == 0xFF, "the byte order mark");
             expect(pdf_writer.text_of(pdf_value.of_text("a(b)\\\n\r\t"))).named("escapes").should_be("(a\\(b\\)\\\\\\n\\r\\t)");
             expect(pdf_writer.text_of(pdf_value.dict().put_number("a", 1).put_number("c", 2))).named("a dictionary").should_be("<<\n/a 1\n/c 2\n>>");
             expect(pdf_writer.text_of(pdf_value.dict().put("a", pdf_value.null_value()))).named("an explicit null stays").should_be("<<\n/a null\n>>");
@@ -32,7 +32,7 @@ tests "pdf.objects" {
             expect(pdf_writer.text_of(pdf_value.of_bool(true))).named("a boolean").should_be("true");
             expect(pdf_writer.text_of(pdf_value.of_ref(fourth))).named("a reference").should_be("4 0 R");
             expect(pdf_writer.text_of(pdf_value.of_date(fixed_time()))).named("a date in UTC").should_be("(D:20180201000000Z)");
-            expect(pdf_writer.text_of(pdf_value.of_bytes(new _int8[] { 0x6d, 0x6f }))).named("bytes as hex").should_be("<6d6f>");
+            expect(pdf_writer.text_of(pdf_value.of_bytes(new char[] { 0x6d, 0x6f }))).named("bytes as hex").should_be("<6d6f>");
             expect(pdf_writer.text_of(pdf_value.names(new string[] { "PDF", "Text" }))).named("names in an array").should_be("[/PDF /Text]");
         }
         test "a member put again keeps its place" {
@@ -74,13 +74,13 @@ tests "pdf.objects" {
             expect(points[1]).should_be(233);
             expect(points[2]).should_be(8364);
             expect(pdf_chars.text_of(points)).named("back to text").should_be("aé€");
-            expect(pdf_chars.code_points(chars(new _int64[] { 128512 }))[0]).named("above U+FFFF").should_be(128512);
+            expect(pdf_chars.code_points(chars(new long[] { 128512 }))[0]).named("above U+FFFF").should_be(128512);
             words := pdf_chars.words("  one   two ");
             expect(words.size()).should_be(2);
             expect(words.at(1)).should_be("two");
             expect(pdf_chars.words("").size()).named("an empty text is one empty word, as in JavaScript").should_be(1);
             expect(pdf_chars.trim_end("ab \t")).should_be("ab");
-            expect(pdf_chars.trim(chars(new _int64[] { 0xA0, 'a', 0x2003 }))).named("the no-break and em spaces are blanks").should_be("a");
+            expect(pdf_chars.trim(chars(new long[] { 0xA0, 'a', 0x2003 }))).named("the no-break and em spaces are blanks").should_be("a");
             expect(pdf_chars.collapse_spaces("one   two\n\nthree")).named("runs of blanks, but not line ends").should_be("one two\n\nthree");
             expect(pdf_chars.without_spaces("a b\tc")).should_be("abc");
             expect(pdf_chars.length("aé€")).should_be(3);
@@ -108,7 +108,7 @@ tests "pdf.objects" {
             made.write_bytes("test".data!!);
             made.end();
             text := doc.to_text();
-            packed : _int8[] = zlib.compress("test".data!!);
+            packed : char[] = zlib.compress("test".data!!);
             expect(dict_text(text, made.id)).should_be("<<\n/Length " + sizeof(packed) + "\n/Filter /FlateDecode\n>>");
             expect(new string(zlib.decompress(stream_text(text, made.id).data!!))).should_be("test");
         }
@@ -178,9 +178,9 @@ tests "pdf.objects" {
             doc := plain();
             doc.canvas.text("one");
             text := doc.to_text();
-            last : _int64 = 0 - 1;
-            for(i : _int64 = 1; i <= doc.objects.size(); i++) {
-                at : _int64 = find(text, "\n" + i + " 0 obj\n", 0);
+            last : long = 0 - 1;
+            for(i : long = 1; i <= doc.objects.size(); i++) {
+                at : long = find(text, "\n" + i + " 0 obj\n", 0);
                 expect(at > last, "object " + i + " comes after object " + (i - 1));
                 last = at;
             }

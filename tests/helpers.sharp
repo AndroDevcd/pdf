@@ -38,16 +38,16 @@ def plain_no_margins() : pdf_document {
 }
 
 /** the index of `needle` in `hay` at or after `from`, -1 when it is not there */
-def find(hay: string, needle: string, from: _int64) : _int64 {
-    h : _int8[] = hay.data!!;
-    n : _int8[] = needle.data!!;
+def find(hay: string, needle: string, from: long) : long {
+    h : char[] = hay.data!!;
+    n : char[] = needle.data!!;
     if(sizeof(n) == 0) {
         return from;
     }
-    last : _int64 = sizeof(h) - sizeof(n);
-    for(i : _int64 = from; i <= last; i++) {
+    last : long = sizeof(h) - sizeof(n);
+    for(i : long = from; i <= last; i++) {
         same : bool = true;
-        for(k : _int64 = 0; k < sizeof(n) && same; k++) {
+        for(k : long = 0; k < sizeof(n) && same; k++) {
             if(h[i + k] != n[k]) {
                 same = false;
             }
@@ -65,9 +65,9 @@ def has(hay: string, needle: string) : bool {
 }
 
 /** how often `needle` occurs in `hay` */
-def count_of(hay: string, needle: string) : _int64 {
-    count : _int64 = 0;
-    at : _int64 = find(hay, needle, 0);
+def count_of(hay: string, needle: string) : long {
+    count : long = 0;
+    at : long = find(hay, needle, 0);
     while(at >= 0) {
         count++;
         at = find(hay, needle, at + needle.size());
@@ -76,20 +76,20 @@ def count_of(hay: string, needle: string) : _int64 {
 }
 
 /** the text of object `id`: what stands between `id 0 obj` and `endobj` ("" when there is no such object) */
-def object_text(pdf_text: string, id: _int64) : string {
-    start : _int64 = find(pdf_text, "\n" + id + " 0 obj\n", 0);
+def object_text(pdf_text: string, id: long) : string {
+    start : long = find(pdf_text, "\n" + id + " 0 obj\n", 0);
     if(start < 0) {
         return "";
     }
     start = start + ("\n" + id + " 0 obj\n").size();
-    end : _int64 = find(pdf_text, "\nendobj\n", start);
+    end : long = find(pdf_text, "\nendobj\n", start);
     return pdf_text.substring(start, end);
 }
 
 /** the dictionary of object `id` (its text before any stream) */
-def dict_text(pdf_text: string, id: _int64) : string {
+def dict_text(pdf_text: string, id: long) : string {
     whole : string = object_text(pdf_text, id);
-    at : _int64 = find(whole, "\nstream\n", 0);
+    at : long = find(whole, "\nstream\n", 0);
     if(at < 0) {
         return whole;
     }
@@ -97,14 +97,14 @@ def dict_text(pdf_text: string, id: _int64) : string {
 }
 
 /** the stream of object `id` ("" when it has none) */
-def stream_text(pdf_text: string, id: _int64) : string {
+def stream_text(pdf_text: string, id: long) : string {
     whole : string = object_text(pdf_text, id);
-    at : _int64 = find(whole, "\nstream\n", 0);
+    at : long = find(whole, "\nstream\n", 0);
     if(at < 0) {
         return "";
     }
-    start : _int64 = at + 8;
-    end : _int64 = find(whole, "\nendstream", start);
+    start : long = at + 8;
+    end : long = find(whole, "\nendstream", start);
     return whole.substring(start, end);
 }
 
@@ -116,13 +116,13 @@ def first_content(doc: pdf_document) : string {
 /** the characters of the hex strings of one `[...] TJ` */
 def decode_tj(array_text: string) : string {
     out := new char_buffer(32);
-    d : _int8[] = array_text.data!!;
-    i : _int64 = 0;
+    d : char[] = array_text.data!!;
+    i : long = 0;
     while(i < sizeof(d)) {
         if(d[i] == '<') {
             i++;
             while(i + 1 < sizeof(d) && d[i] != '>') {
-                code : _int64 = hex_value(d[i]) * 16 + hex_value(d[i + 1]);
+                code : long = hex_value(d[i]) * 16 + hex_value(d[i + 1]);
                 if(code == 0x85) {
                     out.append("...");
                 } else {
@@ -136,7 +136,7 @@ def decode_tj(array_text: string) : string {
     return out.build();
 }
 
-def hex_value(c: _int64) : _int64 {
+def hex_value(c: long) : long {
     if(c >= '0' && c <= '9') { return c - '0'; }
     if(c >= 'a' && c <= 'f') { return 10 + c - 'a'; }
     if(c >= 'A' && c <= 'F') { return 10 + c - 'A'; }
@@ -146,14 +146,14 @@ def hex_value(c: _int64) : _int64 {
 /** the texts drawn by the TJ operators of a content stream, one per operator */
 def tj_texts(stream: string) : list<string> {
     result := new list<string>();
-    at : _int64 = 0;
+    at : long = 0;
     while(true) {
-        end : _int64 = find(stream, "] TJ", at);
+        end : long = find(stream, "] TJ", at);
         if(end < 0) {
             return result;
         }
-        start : _int64 = end;
-        while(start > 0 && stream.at(start).value != '[') {
+        start : long = end;
+        while(start > 0 && stream.at(start) != '[') {
             start--;
         }
         result.add(decode_tj(stream.substring(start, end)));
@@ -166,7 +166,7 @@ def tj_texts(stream: string) : list<string> {
 def lines_ending(stream: string, suffix: string) : list<string> {
     result := new list<string>();
     lines := io_strings.split_lines(stream);
-    for(i : _int64 = 0; i < lines.size(); i++) {
+    for(i : long = 0; i < lines.size(); i++) {
         if(lines.at(i).ends_with(suffix)) {
             result.add(lines.at(i));
         }
@@ -175,13 +175,13 @@ def lines_ending(stream: string, suffix: string) : list<string> {
 }
 
 /** the n-th blank-separated word of a line (from 0) */
-def word(line: string, n: _int64) : string {
+def word(line: string, n: long) : string {
     parts := io_strings.split(line, ' ');
     return parts.at(n);
 }
 
 /** the number in the n-th word of a line */
-def number_at(line: string, n: _int64) : decimal {
+def number_at(line: string, n: long) : double {
     return io_strings.parse_number(word(line, n));
 }
 
@@ -189,7 +189,7 @@ def number_at(line: string, n: _int64) : decimal {
 def texts_per_page(doc: pdf_document) : list<list<string>> {
     result := new list<list<string>>();
     text : string = doc.to_text();
-    for(i : _int64 = 0; i < doc.pages.size(); i++) {
+    for(i : long = 0; i < doc.pages.size(); i++) {
         result.add(tj_texts(stream_text(text, doc.pages.at(i).content.id)));
     }
     return result;
@@ -199,7 +199,7 @@ def texts_per_page(doc: pdf_document) : list<list<string>> {
 def all_texts(doc: pdf_document) : list<string> {
     result := new list<string>();
     pages := texts_per_page(doc);
-    for(i : _int64 = 0; i < pages.size(); i++) {
+    for(i : long = 0; i < pages.size(); i++) {
         result.add_all(pages.at(i));
     }
     return result;
@@ -208,7 +208,7 @@ def all_texts(doc: pdf_document) : list<string> {
 /** the names of what is wrong with the file's structure; empty when the xref table, the trailer and the end are right */
 def structure_problems(doc: pdf_document) : list<string> {
     problems := new list<string>();
-    bytes : _int8[] = doc.to_bytes();
+    bytes : char[] = doc.to_bytes();
     text : string = new string(bytes);
     if(!text.starts_with("%PDF-1.7\n")) {
         problems.add("header");
@@ -216,21 +216,21 @@ def structure_problems(doc: pdf_document) : list<string> {
     if(!text.ends_with("startxref\n" + xref_offset(text) + "\n%%EOF\n")) {
         problems.add("the end of the file");
     }
-    offset : _int64 = xref_offset(text);
-    expected_count : _int64 = doc.objects.size() + 1;
+    offset : long = xref_offset(text);
+    expected_count : long = doc.objects.size() + 1;
     head : string = "xref\n0 " + expected_count + "\n0000000000 65535 f \n";
     if(offset < 0 || offset + head.size() > text.size() || text.substring(offset, offset + head.size()) != head) {
         problems.add("the xref head at " + offset);
         return problems;
     }
-    at : _int64 = offset + head.size();
-    for(i : _int64 = 1; i < expected_count; i++) {
+    at : long = offset + head.size();
+    for(i : long = 1; i < expected_count; i++) {
         entry : string = text.substring(at, at + 20);
         if(!entry.ends_with(" 00000 n \n")) {
             problems.add("entry " + i + ": " + entry);
             continue;
         }
-        where : _int64 = io_strings.parse_number(entry.substring(0, 10));
+        where : long = io_strings.parse_number(entry.substring(0, 10));
         marker : string = "" + i + " 0 obj\n";
         if(where + marker.size() > text.size() || text.substring(where, where + marker.size()) != marker) {
             problems.add("entry " + i + " points at " + where);
@@ -248,23 +248,23 @@ def structure_problems(doc: pdf_document) : list<string> {
 }
 
 /** the number after `startxref` */
-def xref_offset(text: string) : _int64 {
-    at : _int64 = find(text, "startxref\n", 0);
+def xref_offset(text: string) : long {
+    at : long = find(text, "startxref\n", 0);
     if(at < 0) {
         return 0 - 1;
     }
-    start : _int64 = at + 10;
-    end : _int64 = find(text, "\n", start);
+    start : long = at + 10;
+    end : long = find(text, "\n", start);
     return io_strings.parse_number(text.substring(start, end));
 }
 
 /** every object referenced (`n 0 R`) that is never defined (`n 0 obj`) */
 def missing_objects(text: string) : list<string> {
     result := new list<string>();
-    at : _int64 = find(text, " 0 R", 0);
+    at : long = find(text, " 0 R", 0);
     while(at >= 0) {
-        start : _int64 = at;
-        while(start > 0 && text.at(start - 1).value >= '0' && text.at(start - 1).value <= '9') {
+        start : long = at;
+        while(start > 0 && text.at(start - 1) >= '0' && text.at(start - 1) <= '9') {
             start--;
         }
         id : string = text.substring(start, at);

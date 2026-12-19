@@ -17,49 +17,49 @@ import ( std.io, std.math )
  */
 class pdf_color {
     /** the components, 0 to 1 */
-    components : decimal[];
+    components : double[];
 
-    pdf_color(components: decimal[]) {
+    pdf_color(components: double[]) {
         self->components = components;
     }
 
     /** red, green and blue as fractions 0 .. 1 */
-    static def rgb(r: decimal, g: decimal, b: decimal) : pdf_color {
-        return new pdf_color(new decimal[] { r, g, b });
+    static def rgb(r: double, g: double, b: double) : pdf_color {
+        return new pdf_color(new double[] { r, g, b });
     }
 
     /** red, green and blue as bytes 0 .. 255 (pdfkit's arrays) */
-    static def of_rgb(r: decimal, g: decimal, b: decimal) : pdf_color {
-        return new pdf_color(new decimal[] { r / 255, g / 255, b / 255 });
+    static def of_rgb(r: double, g: double, b: double) : pdf_color {
+        return new pdf_color(new double[] { r / 255, g / 255, b / 255 });
     }
 
     /** cyan, magenta, yellow and black as fractions 0 .. 1 */
-    static def cmyk(c: decimal, m: decimal, y: decimal, k: decimal) : pdf_color {
-        return new pdf_color(new decimal[] { c, m, y, k });
+    static def cmyk(c: double, m: double, y: double, k: double) : pdf_color {
+        return new pdf_color(new double[] { c, m, y, k });
     }
 
     /** cyan, magenta, yellow and black as percentages 0 .. 100 (pdfkit's arrays) */
-    static def of_cmyk(c: decimal, m: decimal, y: decimal, k: decimal) : pdf_color {
-        return new pdf_color(new decimal[] { c / 100, m / 100, y / 100, k / 100 });
+    static def of_cmyk(c: double, m: double, y: double, k: double) : pdf_color {
+        return new pdf_color(new double[] { c / 100, m / 100, y / 100, k / 100 });
     }
 
     /** a grey level, 0 black to 1 white */
-    static def grey(level: decimal) : pdf_color {
-        return new pdf_color(new decimal[] { level });
+    static def grey(level: double) : pdf_color {
+        return new pdf_color(new double[] { level });
     }
 
     /** `#RGB`, `#RRGGBB` or a CSS colour name (any case); null for anything else */
     static def parse(text: string) : pdf_color? {
-        if(text.size() > 0 && text.at(0).value == '#') {
+        if(text.size() > 0 && text.at(0) == '#') {
             digits : string = text.substring(1, text.size());
             if(digits.size() == 3) {
-                d : _int8[] = digits.data!!;
-                digits = new string(new _int8[] { d[0], d[0], d[1], d[1], d[2], d[2] });
+                d : char[] = digits.data!!;
+                digits = new string(new char[] { d[0], d[0], d[1], d[1], d[2], d[2] });
             }
             if(digits.size() != 6 || !hex_digits(digits)) {
                 return null;
             }
-            value : _int64 = parse_hex(digits);
+            value : long = parse_hex(digits);
             return of_rgb((value >> 16) & 255, (value >> 8) & 255, value & 255);
         }
         found := named_colors().at(io_strings.to_lower(text));
@@ -70,9 +70,9 @@ class pdf_color {
     }
 
     private static def hex_digits(text: string) : bool {
-        d : _int8[] = text.data!!;
-        for(i : _int64 = 0; i < sizeof(d); i++) {
-            c : _int64 = d[i];
+        d : char[] = text.data!!;
+        for(i : long = 0; i < sizeof(d); i++) {
+            c : long = d[i];
             if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
                 return false;
             }
@@ -80,12 +80,12 @@ class pdf_color {
         return true;
     }
 
-    private static def parse_hex(text: string) : _int64 {
-        d : _int8[] = text.data!!;
-        value : _int64 = 0;
-        for(i : _int64 = 0; i < sizeof(d); i++) {
-            c : _int64 = d[i];
-            digit : _int64 = 0;
+    private static def parse_hex(text: string) : long {
+        d : char[] = text.data!!;
+        value : long = 0;
+        for(i : long = 0; i < sizeof(d); i++) {
+            c : long = d[i];
+            digit : long = 0;
             if(c >= '0' && c <= '9') { digit = c - '0'; }
             else if(c >= 'a' && c <= 'f') { digit = 10 + c - 'a'; }
             else { digit = 10 + c - 'A'; }
@@ -108,7 +108,7 @@ class pdf_color {
     /** the components as they are written: `0.9 0.95 1` */
     def operands() : string {
         out := new char_buffer(32);
-        for(i : _int64 = 0; i < sizeof(components); i++) {
+        for(i : long = 0; i < sizeof(components); i++) {
             if(i > 0) {
                 out.append_char(' ');
             }
@@ -122,7 +122,7 @@ class pdf_color {
         if(sizeof(components) != sizeof(other.components)) {
             return false;
         }
-        for(i : _int64 = 0; i < sizeof(components); i++) {
+        for(i : long = 0; i < sizeof(components); i++) {
             if(components[i] != other.components[i]) {
                 return false;
             }
@@ -175,7 +175,7 @@ class pdf_color {
         `;
         words := pdf_chars.words(table);
         made := new dictionary<string, pdf_color>();
-        for(i : _int64 = 0; i + 3 < words.size(); i += 4) {
+        for(i : long = 0; i + 3 < words.size(); i += 4) {
             made.put(words.at(i), of_rgb(io_strings.parse_number(words.at(i + 1)), io_strings.parse_number(words.at(i + 2)), io_strings.parse_number(words.at(i + 3))));
         }
         names = made;

@@ -12,26 +12,26 @@ import ( std.testing, std.io, pdf, pdf_tests_helpers )
 def tj_hex(doc: pdf_document) : string {
     stream := first_content(doc);
     out := new char_buffer(64);
-    at : _int64 = 0;
+    at : long = 0;
     while(true) {
-        start : _int64 = find(stream, "<", at);
+        start : long = find(stream, "<", at);
         if(start < 0) {
             return out.build();
         }
-        end : _int64 = find(stream, ">", start);
+        end : long = find(stream, ">", start);
         out.append(stream.substring(start + 1, end));
         at = end + 1;
     }
     return out.build();
 }
 
-def chars(points: _int64[]) : string {
+def chars(points: long[]) : string {
     return pdf_chars.text_of(points);
 }
 
-def codes_text(codes: _int64[]) : string {
+def codes_text(codes: long[]) : string {
     out := new char_buffer(16);
-    for(i : _int64 = 0; i < sizeof(codes); i++) {
+    for(i : long = 0; i < sizeof(codes); i++) {
         if(i > 0) {
             out.append_char(' ');
         }
@@ -62,8 +62,8 @@ tests "pdf.fonts" {
             `;
             failures := new list<string>();
             lines := io_strings.split_lines(rows);
-            seen : _int64 = 0;
-            for(i : _int64 = 0; i < lines.size(); i++) {
+            seen : long = 0;
+            for(i : long = 0; i < lines.size(); i++) {
                 parts := io_strings.split(io_strings.trim(lines.at(i)), ' ');
                 if(parts.size() < 14) {
                     continue;
@@ -126,8 +126,8 @@ tests "pdf.fonts" {
             expect(z.at(0) + " " + z.at(1)).should_be("a1 a2");
             za := zapf.advances_for(z);
             expect("" + za[0] + " " + za[1]).should_be("974 961");
-            expect(codes_text(zapf.encode(chars(new _int64[] { 0x20AC, 0x80 })))).named("the euro and U+0080 are the same byte").should_be("80 80");
-            expect(zapf.glyphs_for("€").at(0)).should_be(zapf.glyphs_for(chars(new _int64[] { 0x80 })).at(0));
+            expect(codes_text(zapf.encode(chars(new long[] { 0x20AC, 0x80 })))).named("the euro and U+0080 are the same byte").should_be("80 80");
+            expect(zapf.glyphs_for("€").at(0)).should_be(zapf.glyphs_for(chars(new long[] { 0x80 })).at(0));
         }
         test "hyphens and spaces outside WinAnsi become their look-alikes" {
             font := afm_font.of(standard_font.helvetica);
@@ -143,15 +143,15 @@ tests "pdf.fonts" {
             font := afm_font.of(standard_font.helvetica);
             expect(codes_text(font.encode("aЖb"))).named("Cyrillic").should_be("61 00 62");
             expect(codes_text(font.encode("a我b"))).named("Chinese").should_be("61 00 62");
-            expect(codes_text(font.encode(chars(new _int64[] { 'a', 0x1F600, 'b' })))).named("an emoji").should_be("61 00 62");
-            expect(codes_text(font.encode("a\tb\r" + chars(new _int64[] { 1 })))).named("codes below 0x10 have two digits").should_be("61 09 62 0d 01");
+            expect(codes_text(font.encode(chars(new long[] { 'a', 0x1F600, 'b' })))).named("an emoji").should_be("61 00 62");
+            expect(codes_text(font.encode("a\tb\r" + chars(new long[] { 1 })))).named("codes below 0x10 have two digits").should_be("61 09 62 0d 01");
         }
         test "the bytes written after such a character keep their places" {
             doc := plain();
             doc.canvas.text("αγΩЭ end");
             expect(tj_hex(doc)).should_be("0000000020656e64");
             doc2 := plain();
-            doc2.canvas.text(chars(new _int64[] { 'a', 0x416, 'b', 0x1F600, 'c' }));
+            doc2.canvas.text(chars(new long[] { 'a', 0x416, 'b', 0x1F600, 'c' }));
             expect(tj_hex(doc2)).should_be("6100620063");
         }
         test "the standard font names" {

@@ -44,61 +44,61 @@ enum text_baseline {
  *     new text_options().columns(2, 18).height(400).ellipsis()
  */
 class text_options {
-    width_set : decimal? = null;
-    height_set : decimal? = null;
+    width_set : double? = null;
+    height_set : double? = null;
     align_set : text_align? = null;
-    line_gap_set : decimal? = null;
-    word_spacing_set : decimal? = null;
-    character_spacing_set : decimal? = null;
-    horizontal_scaling_set : decimal? = null;
-    indent_set : decimal? = null;
+    line_gap_set : double? = null;
+    word_spacing_set : double? = null;
+    character_spacing_set : double? = null;
+    horizontal_scaling_set : double? = null;
+    indent_set : double? = null;
     indent_all_lines_set : bool? = null;
-    columns_set : _int64? = null;
-    column_gap_set : decimal? = null;
+    columns_set : long? = null;
+    column_gap_set : double? = null;
     continued_set : bool? = null;
     ellipsis_set : string? = null;
     line_break_set : line_breaking? = null;
     underline_set : bool? = null;
     strike_set : bool? = null;
     link_set : string? = null;
-    link_page_set : _int64? = null;
+    link_page_set : long? = null;
     go_to_set : string? = null;
     destination_set : string? = null;
-    paragraph_gap_set : decimal? = null;
+    paragraph_gap_set : double? = null;
     /** the slant as a skew factor (0.25 for `oblique()`), null for upright */
-    oblique_set : decimal? = null;
+    oblique_set : double? = null;
     fill_set : bool? = null;
     stroke_set : bool? = null;
-    decoration_thickness_set : decimal? = null;
-    underline_offset_set : decimal? = null;
+    decoration_thickness_set : double? = null;
+    underline_offset_set : double? = null;
     baseline_set : text_baseline? = null;
-    baseline_offset_set : decimal? = null;
-    rotation_set : decimal? = null;
+    baseline_offset_set : double? = null;
+    rotation_set : double? = null;
 
     /** set by the wrapper for each line: the width of its words, their count, the width of the line */
-    text_width : decimal = 0;
-    word_count : _int64 = 0;
-    line_width : decimal = 0;
+    text_width : double = 0;
+    word_count : long = 0;
+    line_width : double = 0;
 
     /** the width the text wraps in; without it, the room to the right margin */
-    def width(w: decimal) : self { width_set = w; return self; }
+    def width(w: double) : self { width_set = w; return self; }
     /** the height the text may take; it stops there (with an ellipsis when asked) instead of going on to a new page */
-    def height(h: decimal) : self { height_set = h; return self; }
+    def height(h: double) : self { height_set = h; return self; }
     def align(a: text_align) : self { align_set = a; return self; }
     /** room below each line */
-    def line_gap(g: decimal) : self { line_gap_set = g; return self; }
+    def line_gap(g: double) : self { line_gap_set = g; return self; }
     /** room added between words (negative narrows them) */
-    def word_spacing(s: decimal) : self { word_spacing_set = s; return self; }
+    def word_spacing(s: double) : self { word_spacing_set = s; return self; }
     /** room added between characters */
-    def character_spacing(s: decimal) : self { character_spacing_set = s; return self; }
+    def character_spacing(s: double) : self { character_spacing_set = s; return self; }
     /** the glyphs stretched: 100 is their width */
-    def horizontal_scaling(percent: decimal) : self { horizontal_scaling_set = percent; return self; }
+    def horizontal_scaling(percent: double) : self { horizontal_scaling_set = percent; return self; }
     /** the first line of every paragraph starts this far in */
-    def indent(points: decimal) : self { indent_set = points; return self; }
+    def indent(points: double) : self { indent_set = points; return self; }
     /** every line starts `points` in, not only the first */
-    def indent_all_lines(points: decimal) : self { indent_set = points; indent_all_lines_set = true; return self; }
+    def indent_all_lines(points: double) : self { indent_set = points; indent_all_lines_set = true; return self; }
     /** the text in `count` columns with `gap` between them */
-    def columns(count: _int64, gap: decimal) : self { columns_set = count; column_gap_set = gap; return self; }
+    def columns(count: long, gap: double) : self { columns_set = count; column_gap_set = gap; return self; }
     /** the next text goes on where this one ends, on the same line */
     def continued() : self { continued_set = true; return self; }
     def continued(flag: bool) : self { continued_set = flag; return self; }
@@ -113,52 +113,52 @@ class text_options {
     /** no link, although the text this one continues had one */
     def no_link() : self { link_set = ""; return self; }
     /** the text is a link to page `index` (from 0) */
-    def link_to_page(index: _int64) : self { link_page_set = index; return self; }
+    def link_to_page(index: long) : self { link_page_set = index; return self; }
     /** the text is a link to a named destination */
     def go_to(name: string) : self { go_to_set = name; return self; }
     /** the text's place becomes the named destination `name` */
     def destination(name: string) : self { destination_set = name; return self; }
     /** room after the last line of every paragraph */
-    def paragraph_gap(g: decimal) : self { paragraph_gap_set = g; return self; }
+    def paragraph_gap(g: double) : self { paragraph_gap_set = g; return self; }
     /** slanted glyphs (a quarter of the height) */
     def oblique() : self { oblique_set = 0.25; return self; }
     /** slanted by `degrees` */
-    def oblique(degrees: decimal) : self { oblique_set = tan(degrees * PI / 180); return self; }
+    def oblique(degrees: double) : self { oblique_set = tan(degrees * PI / 180); return self; }
     /** the glyphs outlined (stroked) instead of filled */
     def outlined() : self { stroke_set = true; return self; }
     /** the glyphs filled and outlined */
     def filled_and_outlined() : self { fill_set = true; stroke_set = true; return self; }
     /** how thick underlines and strikes are (the size / 10 unless set) */
-    def decoration_thickness(t: decimal) : self { decoration_thickness_set = t; return self; }
+    def decoration_thickness(t: double) : self { decoration_thickness_set = t; return self; }
     /** the underline moved down by `offset` */
-    def underline_offset(offset: decimal) : self { underline_offset_set = offset; return self; }
+    def underline_offset(offset: double) : self { underline_offset_set = offset; return self; }
     def baseline(b: text_baseline) : self { baseline_set = b; return self; }
     /** the baseline `offset` points below y */
-    def baseline(offset: decimal) : self { baseline_offset_set = offset; return self; }
+    def baseline(offset: double) : self { baseline_offset_set = offset; return self; }
     /** the text turned by `degrees` around its top left corner */
-    def rotation(degrees: decimal) : self { rotation_set = degrees; return self; }
+    def rotation(degrees: double) : self { rotation_set = degrees; return self; }
 
-    def width_or(fallback: decimal) : decimal { return width_set ?: fallback; }
+    def width_or(fallback: double) : double { return width_set ?: fallback; }
     def has_width() : bool { return width_set != null && width_set!! > 0; }
     def align_or_left() : text_align { return align_set ?: text_align.left; }
-    def line_gap_or(fallback: decimal) : decimal { return line_gap_set ?: fallback; }
-    def word_spacing_or_zero() : decimal { return word_spacing_set ?: 0; }
-    def character_spacing_or_zero() : decimal { return character_spacing_set ?: 0; }
-    def horizontal_scaling_or_100() : decimal {
-        v : decimal = horizontal_scaling_set ?: 100;
+    def line_gap_or(fallback: double) : double { return line_gap_set ?: fallback; }
+    def word_spacing_or_zero() : double { return word_spacing_set ?: 0; }
+    def character_spacing_or_zero() : double { return character_spacing_set ?: 0; }
+    def horizontal_scaling_or_100() : double {
+        v : double = horizontal_scaling_set ?: 100;
         if(v == 0) { return 100; }
         return v;
     }
-    def indent_or_zero() : decimal { return indent_set ?: 0; }
+    def indent_or_zero() : double { return indent_set ?: 0; }
     def indent_all() : bool { return indent_all_lines_set ?: false; }
-    def column_count() : _int64 { return columns_set ?: 0; }
-    def column_gap_or_default() : decimal { return column_gap_set ?: 18; }
+    def column_count() : long { return columns_set ?: 0; }
+    def column_gap_or_default() : double { return column_gap_set ?: 18; }
     def is_continued() : bool { return continued_set ?: false; }
     def line_break_or_words() : line_breaking { return line_break_set ?: line_breaking.words; }
     def is_underlined() : bool { return underline_set ?: false; }
     def is_struck() : bool { return strike_set ?: false; }
-    def paragraph_gap_or_zero() : decimal { return paragraph_gap_set ?: 0; }
-    def rotation_or_zero() : decimal { return rotation_set ?: 0; }
+    def paragraph_gap_or_zero() : double { return paragraph_gap_set ?: 0; }
+    def rotation_or_zero() : double { return rotation_set ?: 0; }
     def fills() : bool { return fill_set ?: false; }
     def strokes() : bool { return stroke_set ?: false; }
 
@@ -213,12 +213,12 @@ class text_options {
 
 /** the box a text takes: its top left corner, width and height (canvas coordinates) */
 class text_bounds {
-    x : decimal = 0;
-    y : decimal = 0;
-    width : decimal = 0;
-    height : decimal = 0;
+    x : double = 0;
+    y : double = 0;
+    width : double = 0;
+    height : double = 0;
 
-    text_bounds(x: decimal, y: decimal, width: decimal, height: decimal) {
+    text_bounds(x: double, y: double, width: double, height: double) {
         self->x = x;
         self->y = y;
         self->width = width;
@@ -251,7 +251,7 @@ class pdf_text_layout {
     }
 
     /** the options as a text uses them: the continued options inherited, the width filled in, the position set */
-    def prepare(options: text_options, set_x: bool, x: decimal, set_y: bool, y: decimal) : text_options {
+    def prepare(options: text_options, set_x: bool, x: double, set_y: bool, y: double) : text_options {
         result := options.copy();
         if(continued_options != null) {
             result.inherit(continued_options!!);
@@ -278,7 +278,7 @@ class pdf_text_layout {
         if(result.column_gap_set == null) {
             result.column_gap_set = 18;
         }
-        rotation : decimal = result.rotation_or_zero();
+        rotation : double = result.rotation_or_zero();
         rotation = rotation - floor(rotation / 360) * 360;
         result.rotation_set = rotation;
         return result;
@@ -290,7 +290,7 @@ class pdf_text_layout {
     }
 
     /** text with its top left at (x, y) */
-    def text_at(text: string, x: decimal, y: decimal, options: text_options) {
+    def text_at(text: string, x: double, y: double, options: text_options) {
         run(text, prepare(options, true, x, true, y), { t: string, o: text_options, w: pdf_line_wrapper?, c: bool -> line(t, o, w, c); });
     }
 
@@ -299,7 +299,7 @@ class pdf_text_layout {
         if(options.word_spacing_set != null && options.word_spacing_set!! != 0) {
             text = pdf_chars.collapse_spaces(text);
         }
-        rotation : decimal = options.rotation_or_zero();
+        rotation : double = options.rotation_or_zero();
         if(rotation != 0) {
             canvas.save();
             canvas.rotate(0 - rotation, canvas.x, canvas.y);
@@ -320,7 +320,7 @@ class pdf_text_layout {
             w!!.wrap(text, options);
         } else {
             paragraphs := io_strings.split(text, '\n');
-            for(i : _int64 = 0; i < paragraphs.size(); i++) {
+            for(i : long = 0; i < paragraphs.size(); i++) {
                 on_line(paragraphs.at(i), options, null, false);
             }
         }
@@ -330,37 +330,37 @@ class pdf_text_layout {
     }
 
     /** the width of `text` in the current font with the options' spacing and scaling */
-    def width_of(text: string, options: text_options) : decimal {
-        count : _int64 = pdf_chars.length(text);
+    def width_of(text: string, options: text_options) : double {
+        count : long = pdf_chars.length(text);
         return (canvas.current_font.width_of(text, canvas.text_size) + options.character_spacing_or_zero() * (count - 1))
             * options.horizontal_scaling_or_100() / 100;
     }
 
     /** the height `text` takes, without drawing it */
-    def height_of(text: string, options: text_options) : decimal {
-        x : decimal = canvas.x;
-        y : decimal = canvas.y;
+    def height_of(text: string, options: text_options) : double {
+        x : double = canvas.x;
+        y : double = canvas.y;
         prepared := prepare(options, false, 0, false, 0);
         prepared.height_set = 1e300;
-        gap : decimal = prepared.line_gap_or(canvas.line_gap);
+        gap : double = prepared.line_gap_or(canvas.line_gap);
         if(!prepared.is_continued() && prepared.has_width()) {
             wrapper = null;
         }
         run(text, prepared, { t: string, o: text_options, w: pdf_line_wrapper?, c: bool -> canvas.y = canvas.y + canvas.current_line_height(true) + gap; });
-        height : decimal = canvas.y - y;
+        height : double = canvas.y - y;
         canvas.x = x;
         canvas.y = y;
         return height;
     }
 
     /** the box `text` would take at (x, y) with `options` */
-    def bounds_of(text: string, x: decimal, y: decimal, options: text_options) : text_bounds {
+    def bounds_of(text: string, x: double, y: double, options: text_options) : text_bounds {
         prepared := prepare(options, true, x, true, y);
         x = canvas.x;
         y = canvas.y;
-        gap : decimal = prepared.line_gap_or(canvas.line_gap);
-        line_height : decimal = canvas.current_line_height(true) + gap;
-        widest := new decimal[] { 0 };
+        gap : double = prepared.line_gap_or(canvas.line_gap);
+        line_height : double = canvas.current_line_height(true) + gap;
+        widest := new double[] { 0 };
         if(prepared.word_spacing_set != null && prepared.word_spacing_set!! != 0) {
             text = pdf_chars.collapse_spaces(text);
         }
@@ -370,12 +370,12 @@ class pdf_text_layout {
                 canvas.y = canvas.y + line_height;
                 t = pdf_chars.without_line_feeds(t);
                 if(t.size() > 0) {
-                    word_spacing : decimal = o.word_spacing_or_zero();
-                    character_spacing : decimal = o.character_spacing_or_zero();
+                    word_spacing : double = o.word_spacing_or_zero();
+                    character_spacing : double = o.character_spacing_or_zero();
                     if(o.has_width() && o.align_or_left() == text_align.justify) {
                         words := pdf_chars.words(t);
-                        text_width : decimal = width_of(pdf_chars.without_spaces(t), o);
-                        space_width : decimal = width_of(" ", new text_options()) + character_spacing;
+                        text_width : double = width_of(pdf_chars.without_spaces(t), o);
+                        space_width : double = width_of(" ", new text_options()) + character_spacing;
                         word_spacing = max(0, (o.line_width - text_width) / max(1, words.size() - 1) - space_width);
                     }
                     widest[0] = max(widest[0], width_of(t, o) + word_spacing * (o.word_count - 1));
@@ -384,11 +384,11 @@ class pdf_text_layout {
             w.wrap(text, prepared);
         } else {
             paragraphs := io_strings.split(text, '\n');
-            for(i : _int64 = 0; i < paragraphs.size(); i++) {
-                line_width : decimal = width_of(paragraphs.at(i), prepared);
+            for(i : long = 0; i < paragraphs.size(); i++) {
+                line_width : double = width_of(paragraphs.at(i), prepared);
                 if(prepared.word_spacing_set != null && prepared.word_spacing_set!! != 0) {
                     trimmed := pdf_chars.code_points(pdf_chars.trim(paragraphs.at(i)));
-                    for(k : _int64 = 0; k < sizeof(trimmed); k++) {
+                    for(k : long = 0; k < sizeof(trimmed); k++) {
                         if(pdf_chars.is_space(trimmed[k])) {
                             line_width = line_width + prepared.word_spacing_set!!;
                         }
@@ -398,14 +398,14 @@ class pdf_text_layout {
                 widest[0] = max(widest[0], line_width);
             }
         }
-        content_height : decimal = canvas.y - y;
+        content_height : double = canvas.y - y;
         if(prepared.height_set != null) {
             content_height = min(content_height, prepared.height_set!!);
         }
         canvas.x = x;
         canvas.y = y;
-        content_width : decimal = widest[0];
-        rotation : decimal = prepared.rotation_or_zero();
+        content_width : double = widest[0];
+        rotation : double = prepared.rotation_or_zero();
         if(rotation == 0) {
             return new text_bounds(x, y, content_width, content_height);
         } else if(rotation == 90) {
@@ -415,20 +415,20 @@ class pdf_text_layout {
         } else if(rotation == 270) {
             return new text_bounds(x - content_height, y, content_height, content_width);
         }
-        c : decimal = cos(rotation * PI / 180);
-        s : decimal = sin(rotation * PI / 180);
-        x1 : decimal = x;
-        y1 : decimal = y;
-        x2 : decimal = x + content_width * c;
-        y2 : decimal = y - content_width * s;
-        x3 : decimal = x + content_width * c + content_height * s;
-        y3 : decimal = y - content_width * s + content_height * c;
-        x4 : decimal = x + content_height * s;
-        y4 : decimal = y + content_height * c;
-        x_min : decimal = min(min(x1, x2), min(x3, x4));
-        x_max : decimal = max(max(x1, x2), max(x3, x4));
-        y_min : decimal = min(min(y1, y2), min(y3, y4));
-        y_max : decimal = max(max(y1, y2), max(y3, y4));
+        c : double = cos(rotation * PI / 180);
+        s : double = sin(rotation * PI / 180);
+        x1 : double = x;
+        y1 : double = y;
+        x2 : double = x + content_width * c;
+        y2 : double = y - content_width * s;
+        x3 : double = x + content_width * c + content_height * s;
+        y3 : double = y - content_width * s + content_height * c;
+        x4 : double = x + content_height * s;
+        y4 : double = y + content_height * c;
+        x_min : double = min(min(x1, x2), min(x3, x4));
+        x_max : double = max(max(x1, x2), max(x3, x4));
+        y_min : double = min(min(y1, y2), min(y3, y4));
+        y_max : double = max(max(y1, y2), max(y3, y4));
         return new text_bounds(x_min, y_min, x_max - x_min, y_max - y_min);
     }
 
@@ -439,7 +439,7 @@ class pdf_text_layout {
         }
         fragment(text, canvas.x, canvas.y, options);
         if(wrapper != null) {
-            gap : decimal = options.line_gap_or(canvas.line_gap);
+            gap : double = options.line_gap_or(canvas.line_gap);
             canvas.y = canvas.y + canvas.current_line_height(true) + gap;
         } else {
             canvas.x = canvas.x + width_of(text, options);
@@ -450,7 +450,7 @@ class pdf_text_layout {
      * The width a line takes once drawn, without the blanks at its end. With word spacing each word is
      * drawn on its own, one gap apart.
      */
-    def drawn_width(text: string, word_spacing: decimal, options: text_options) : decimal {
+    def drawn_width(text: string, word_spacing: double, options: text_options) : double {
         if(pdf_chars.trim(text) == "") {
             return 0;
         }
@@ -462,12 +462,12 @@ class pdf_text_layout {
     }
 
     /** the distance from the top of the line box down to the baseline, for the options' baseline */
-    private def baseline_offset(options: text_options) : decimal {
+    private def baseline_offset(options: text_options) : double {
         if(options.baseline_offset_set != null) {
             return 0 - options.baseline_offset_set!!;
         }
         font := canvas.current_font;
-        dy : decimal = font.ascender();
+        dy : double = font.ascender();
         b : text_baseline = options.baseline_set ?: text_baseline.top;
         when(b) {
             svg_middle -> { dy = 0.5 * font.x_height(); }
@@ -482,41 +482,41 @@ class pdf_text_layout {
     }
 
     /** one line of text at (x, y): links, decorations, and the text object */
-    def fragment(text: string, x: decimal, y: decimal, options: text_options) {
+    def fragment(text: string, x: double, y: double, options: text_options) {
         text = pdf_chars.without_line_feeds(text);
         if(text.size() == 0) {
             return;
         }
         font := canvas.current_font;
-        size : decimal = canvas.text_size;
+        size : double = canvas.text_size;
         align : text_align = options.align_or_left();
-        word_spacing : decimal = options.word_spacing_or_zero();
-        character_spacing : decimal = options.character_spacing_or_zero();
-        horizontal_scaling : decimal = options.horizontal_scaling_or_100();
+        word_spacing : double = options.word_spacing_or_zero();
+        character_spacing : double = options.character_spacing_or_zero();
+        horizontal_scaling : double = options.horizontal_scaling_or_100();
         words : list<string> = new list<string>();
         if(options.has_width() && align == text_align.justify) {
             words = pdf_chars.words(text);
-            text_width : decimal = width_of(pdf_chars.without_spaces(text), options);
-            space_width : decimal = width_of(" ", new text_options()) + character_spacing;
+            text_width : double = width_of(pdf_chars.without_spaces(text), options);
+            space_width : double = width_of(" ", new text_options()) + character_spacing;
             // a negative wordSpacing lets the wrapper fit more words on a line,
             // so the gaps of that line may have to shrink as far as it asked for
             word_spacing = max(min(0, word_spacing), (options.line_width - text_width) / max(1, words.size() - 1) - space_width);
         }
-        rendered_width : decimal = drawn_width(text, word_spacing, options);
+        rendered_width : double = drawn_width(text, word_spacing, options);
         if(options.has_width() && (align == text_align.right || align == text_align.center)) {
-            remaining : decimal = options.line_width - rendered_width;
+            remaining : double = options.line_width - rendered_width;
             if(align == text_align.right) {
                 x = x + remaining;
             } else {
                 x = x + remaining / 2;
             }
         }
-        dy : decimal = baseline_offset(options);
-        line_top : decimal = y + dy - font.ascender() / 1000 * size;
+        dy : double = baseline_offset(options);
+        line_top : double = y + dy - font.ascender() / 1000 * size;
         if((options.is_continued() || !options.has_width()) && pdf_chars.ends_with_space(text)) {
             rendered_width = rendered_width + width_of(text, options) - width_of(pdf_chars.trim_end(text), options);
         }
-        line_height : decimal = canvas.current_line_height(false);
+        line_height : double = canvas.current_line_height(false);
         if(options.link_set != null && options.link_set!! != "") {
             canvas.link(x, line_top, rendered_width, line_height, options.link_set!!);
         }
@@ -534,9 +534,9 @@ class pdf_text_layout {
             if(!options.strokes()) {
                 decoration_color();
             }
-            thickness : decimal = options.decoration_thickness_set ?: default_thickness(size);
+            thickness : double = options.decoration_thickness_set ?: default_thickness(size);
             canvas.line_width(thickness);
-            line_y : decimal = line_top + line_height - thickness + (options.underline_offset_set ?: 0);
+            line_y : double = line_top + line_height - thickness + (options.underline_offset_set ?: 0);
             canvas.move_to(x, line_y);
             canvas.line_to(x + rendered_width, line_y);
             canvas.stroke();
@@ -547,9 +547,9 @@ class pdf_text_layout {
             if(!options.strokes()) {
                 decoration_color();
             }
-            thickness : decimal = options.decoration_thickness_set ?: default_thickness(size);
+            thickness : double = options.decoration_thickness_set ?: default_thickness(size);
             canvas.line_width(thickness);
-            line_y : decimal = line_top + line_height / 2;
+            line_y : double = line_top + line_height / 2;
             canvas.move_to(x, line_y);
             canvas.line_to(x + rendered_width, line_y);
             canvas.stroke();
@@ -557,7 +557,7 @@ class pdf_text_layout {
         }
         canvas.save();
         if(options.oblique_set != null) {
-            skew : decimal = 0 - options.oblique_set!!;
+            skew : double = 0 - options.oblique_set!!;
             canvas.transform(1, 0, 0, 1, x, y);
             canvas.transform(1, 0, skew, 1, 0 - skew * dy, 0);
             canvas.transform(1, 0, 0, 1, 0 - x, 0 - y);
@@ -571,7 +571,7 @@ class pdf_text_layout {
         canvas.add_content("BT");
         canvas.add_content("1 0 0 1 " + pdf_number.text(x) + " " + pdf_number.text(y) + " Tm");
         canvas.add_content("/" + font.id + " " + pdf_number.text(size) + " Tf");
-        mode : _int64 = 0;
+        mode : long = 0;
         if(options.fills() && options.strokes()) {
             mode = 2;
         } else if(options.strokes()) {
@@ -589,22 +589,22 @@ class pdf_text_layout {
         run : glyph_run;
         if(word_spacing != 0) {
             words = pdf_chars.words(text);
-            spacing : decimal = (word_spacing + width_of(" ", new text_options()) + character_spacing) * 1000 / size;
+            spacing : double = (word_spacing + width_of(" ", new text_options()) + character_spacing) * 1000 / size;
             run = new glyph_run();
-            total : _int64 = 0;
+            total : long = 0;
             parts := new list<glyph_run>();
-            for(i : _int64 = 0; i < words.size(); i++) {
+            for(i : long = 0; i < words.size(); i++) {
                 part := font.encode(words.at(i));
                 parts.add(part);
                 total = total + part.size();
             }
-            run.codes = new _int64[total];
-            run.advances = new decimal[total];
-            run.widths = new decimal[total];
-            at : _int64 = 0;
-            for(i : _int64 = 0; i < parts.size(); i++) {
+            run.codes = new long[total];
+            run.advances = new double[total];
+            run.widths = new double[total];
+            at : long = 0;
+            for(i : long = 0; i < parts.size(); i++) {
                 part := parts.at(i);
-                for(k : _int64 = 0; k < part.size(); k++) {
+                for(k : long = 0; k < part.size(); k++) {
                     run.codes[at] = part.codes[k];
                     run.advances[at] = part.advances[k];
                     run.widths[at] = part.widths[k];
@@ -617,11 +617,11 @@ class pdf_text_layout {
         } else {
             run = font.encode(text);
         }
-        scale : decimal = size / 1000;
+        scale : double = size / 1000;
         commands := new char_buffer(text.size() * 3 + 16);
         has_commands : bool = false;
-        last : _int64 = 0;
-        for(i : _int64 = 0; i < run.size(); i++) {
+        last : long = 0;
+        for(i : long = 0; i < run.size(); i++) {
             if(run.advances[i] - run.widths[i] != 0) {
                 add_segment(run, last, i + 1, commands, has_commands);
                 has_commands = true;
@@ -641,7 +641,7 @@ class pdf_text_layout {
     }
 
     /** `<hex> adjustment` for the characters from .. to - 1 */
-    private static def add_segment(run: glyph_run, from: _int64, to: _int64, out: char_buffer, separate: bool) {
+    private static def add_segment(run: glyph_run, from: long, to: long, out: char_buffer, separate: bool) {
         if(from >= to) {
             return;
         }
@@ -649,11 +649,11 @@ class pdf_text_layout {
             out.append_char(' ');
         }
         out.append_char('<');
-        for(i : _int64 = from; i < to; i++) {
+        for(i : long = from; i < to; i++) {
             out.append(io_strings.int_to_hex(run.codes[i], 2));
         }
         out.append("> ");
-        advance : decimal = run.advances[to - 1] - run.widths[to - 1];
+        advance : double = run.advances[to - 1] - run.widths[to - 1];
         out.append(pdf_number.text(0 - advance));
     }
 
@@ -668,7 +668,7 @@ class pdf_text_layout {
         }
     }
 
-    private static def default_thickness(size: decimal) : decimal {
+    private static def default_thickness(size: double) : double {
         if(size < 10) {
             return 0.5;
         }

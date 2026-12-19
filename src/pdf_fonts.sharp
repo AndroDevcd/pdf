@@ -58,7 +58,7 @@ class standard_fonts {
             standard_font.courier_bold_oblique, standard_font.helvetica, standard_font.helvetica_bold, standard_font.helvetica_oblique,
             standard_font.helvetica_bold_oblique, standard_font.times, standard_font.times_bold, standard_font.times_italic,
             standard_font.times_bold_italic, standard_font.symbol, standard_font.zapf_dingbats };
-        for(i : _int64 = 0; i < sizeof(all); i++) {
+        for(i : long = 0; i < sizeof(all); i++) {
             if(postscript_name(all[i]) == name) {
                 return all[i];
             }
@@ -138,24 +138,24 @@ class afm_zapf_dingbats { }
  */
 class afm_font {
     name : string = "";
-    bbox : decimal[] = new decimal[4];
-    ascender : decimal = 0;
-    descender : decimal = 0;
-    x_height : decimal = 0;
-    cap_height : decimal = 0;
-    line_gap : decimal = 0;
+    bbox : double[] = new double[4];
+    ascender : double = 0;
+    descender : double = 0;
+    x_height : double = 0;
+    cap_height : double = 0;
+    line_gap : double = 0;
     /** the glyph widths by glyph name */
-    glyph_widths : dictionary<string, decimal> = new dictionary<string, decimal>();
+    glyph_widths : dictionary<string, double> = new dictionary<string, double>();
     /** kerning: left glyph, right glyph, amount */
-    kern_pairs : dictionary<string, dictionary<string, decimal>> = new dictionary<string, dictionary<string, decimal>>();
+    kern_pairs : dictionary<string, dictionary<string, double>> = new dictionary<string, dictionary<string, double>>();
     /** the number of kerning pairs */
-    kern_pair_count : _int64 = 0;
+    kern_pair_count : long = 0;
     /** the font's own encoding (code to glyph name), for a font whose EncodingScheme is FontSpecific; null otherwise */
-    built_in_encoding : dictionary<_int64, string>? = null;
+    built_in_encoding : dictionary<long, string>? = null;
 
     private static loaded : dictionary<string, afm_font> = new dictionary<string, afm_font>();
     private static standard_names : string[]? = null;
-    private static win_ansi : dictionary<_int64, _int64>? = null;
+    private static win_ansi : dictionary<long, long>? = null;
 
     /** the metrics of `font`, read from its AFM file the first time */
     static def of(font: standard_font) : afm_font {
@@ -177,8 +177,8 @@ class afm_font {
         has_ascender : bool = false;
         has_descender : bool = false;
         font_specific : bool = false;
-        codes := new dictionary<_int64, string>();
-        for(i : _int64 = 0; i < lines.size(); i++) {
+        codes := new dictionary<long, string>();
+        for(i : long = 0; i < lines.size(); i++) {
             line : string = io_strings.trim(lines.at(i));
             if(line == "") {
                 continue;
@@ -200,7 +200,7 @@ class afm_font {
             } else if(key == "FontName" && parts.size() > 1) {
                 font.name = parts.at(1);
             } else if(key == "FontBBox" && parts.size() >= 5) {
-                for(k : _int64 = 0; k < 4; k++) {
+                for(k : long = 0; k < 4; k++) {
                     font.bbox[k] = io_strings.parse_number(parts.at(k + 1));
                 }
             } else if(key == "Ascender" && parts.size() > 1) {
@@ -233,10 +233,10 @@ class afm_font {
     /** the words of a line, separated by blanks */
     private static def fields(line: string) : list<string> {
         result := new list<string>();
-        d : _int8[] = line.data!!;
-        n : _int64 = sizeof(d);
-        start : _int64 = 0 - 1;
-        for(i : _int64 = 0; i <= n; i++) {
+        d : char[] = line.data!!;
+        n : long = sizeof(d);
+        start : long = 0 - 1;
+        for(i : long = 0; i <= n; i++) {
             blank : bool = i == n || d[i] == ' ' || d[i] == '\t';
             if(blank) {
                 if(start >= 0) {
@@ -251,12 +251,12 @@ class afm_font {
     }
 
     /** `C 32 ; WX 278 ; N space ; B 0 0 0 0 ;` */
-    private static def char_line(font: afm_font, line: string, codes: dictionary<_int64, string>) {
+    private static def char_line(font: afm_font, line: string, codes: dictionary<long, string>) {
         items := io_strings.split(line, ';');
-        code : _int64 = 0 - 1;
-        width : decimal = 0;
+        code : long = 0 - 1;
+        width : double = 0;
         glyph : string = "";
-        for(i : _int64 = 0; i < items.size(); i++) {
+        for(i : long = 0; i < items.size(); i++) {
             parts := fields(items.at(i));
             if(parts.size() < 2) {
                 continue;
@@ -277,10 +277,10 @@ class afm_font {
         }
     }
 
-    private def add_kern(left: string, right: string, amount: decimal) {
+    private def add_kern(left: string, right: string, amount: double) {
         rights := kern_pairs.at(left);
         if(rights == null) {
-            made := new dictionary<string, decimal>();
+            made := new dictionary<string, double>();
             kern_pairs.put(left, made);
             rights = made;
         }
@@ -370,7 +370,7 @@ class afm_font {
         `;
         words := pdf_chars.words(table);
         names := new string[256];
-        for(i : _int64 = 0; i < 256; i++) {
+        for(i : long = 0; i < 256; i++) {
             if(i < words.size()) {
                 names[i] = words.at(i);
             } else {
@@ -382,11 +382,11 @@ class afm_font {
     }
 
     /** the WinAnsi byte of a code point where WinAnsi differs from Latin-1 (0x80 - 0x9F), and the look-alikes of a few others */
-    static def win_ansi_map() : dictionary<_int64, _int64> {
+    static def win_ansi_map() : dictionary<long, long> {
         if(win_ansi != null) {
             return win_ansi!!;
         }
-        m := new dictionary<_int64, _int64>();
+        m := new dictionary<long, long>();
         m.put(402, 131); m.put(8211, 150); m.put(8212, 151); m.put(8216, 145); m.put(8217, 146); m.put(8218, 130);
         m.put(8220, 147); m.put(8221, 148); m.put(8222, 132); m.put(8224, 134); m.put(8225, 135); m.put(8226, 149);
         m.put(8230, 133); m.put(8364, 128); m.put(8240, 137); m.put(8249, 139); m.put(8250, 155); m.put(710, 136);
@@ -401,7 +401,7 @@ class afm_font {
     }
 
     /** the code written to the PDF for a character */
-    static def output_code(point: _int64) : _int64 {
+    static def output_code(point: long) : long {
         mapped := win_ansi_map().at(point);
         if(mapped != null) {
             return mapped!!;
@@ -410,8 +410,8 @@ class afm_font {
     }
 
     /** the glyph of a character: through the font's own encoding, or WinAnsi */
-    def glyph_of(point: _int64) : string {
-        code : _int64 = output_code(point);
+    def glyph_of(point: long) : string {
+        code : long = output_code(point);
         if(built_in_encoding != null) {
             found := built_in_encoding!!.at(code);
             if(found == null) {
@@ -429,18 +429,18 @@ class afm_font {
     def glyphs_for(text: string) : list<string> {
         points := pdf_chars.code_points(text);
         result := new list<string>();
-        for(i : _int64 = 0; i < sizeof(points); i++) {
+        for(i : long = 0; i < sizeof(points); i++) {
             result.add(glyph_of(points[i]));
         }
         return result;
     }
 
     /** one byte per character: its WinAnsi code, 0 for a character WinAnsi cannot hold */
-    def encode(text: string) : _int64[] {
+    def encode(text: string) : long[] {
         points := pdf_chars.code_points(text);
-        result := new _int64[sizeof(points)];
-        for(i : _int64 = 0; i < sizeof(points); i++) {
-            code : _int64 = output_code(points[i]);
+        result := new long[sizeof(points)];
+        for(i : long = 0; i < sizeof(points); i++) {
+            code : long = output_code(points[i]);
             if(code > 0xFF) {
                 code = 0;
             }
@@ -450,7 +450,7 @@ class afm_font {
     }
 
     /** the width of a glyph, 0 for one the font has not got */
-    def width_of_glyph(glyph: string) : decimal {
+    def width_of_glyph(glyph: string) : double {
         found := glyph_widths.at(glyph);
         if(found == null) {
             return 0;
@@ -459,7 +459,7 @@ class afm_font {
     }
 
     /** the kerning between two glyphs, 0 when there is none */
-    def kern_pair(left: string, right: string) : decimal {
+    def kern_pair(left: string, right: string) : double {
         rights := kern_pairs.at(left);
         if(rights == null) {
             return 0;
@@ -472,11 +472,11 @@ class afm_font {
     }
 
     /** the advance of each glyph: its width plus the kerning with the glyph after it */
-    def advances_for(glyphs: list<string>) : decimal[] {
-        result := new decimal[glyphs.size()];
-        for(i : _int64 = 0; i < glyphs.size(); i++) {
+    def advances_for(glyphs: list<string>) : double[] {
+        result := new double[glyphs.size()];
+        for(i : long = 0; i < glyphs.size(); i++) {
             left : string = glyphs.at(i);
-            advance : decimal = width_of_glyph(left);
+            advance : double = width_of_glyph(left);
             if(i + 1 < glyphs.size()) {
                 advance = advance + kern_pair(left, glyphs.at(i + 1));
             }
@@ -486,17 +486,17 @@ class afm_font {
     }
 
     /** the width of `text` at `size` points, kerning included */
-    def width_of(text: string, size: decimal) : decimal {
+    def width_of(text: string, size: double) : double {
         advances := advances_for(glyphs_for(text));
-        width : decimal = 0;
-        for(i : _int64 = 0; i < sizeof(advances); i++) {
+        width : double = 0;
+        for(i : long = 0; i < sizeof(advances); i++) {
             width = width + advances[i];
         }
         return width * size / 1000;
     }
 
     /** the number of glyphs the font has widths for */
-    def glyph_count() : _int64 {
+    def glyph_count() : long {
         return glyph_widths.size();
     }
 }
@@ -504,13 +504,13 @@ class afm_font {
 /** the bytes and advances of a text in a font: what a TJ operator is written from */
 class glyph_run {
     /** the byte of each character */
-    codes : _int64[] = new _int64[0];
+    codes : long[] = new long[0];
     /** how far each character moves the pen: its width plus kerning (1/1000 of the size) */
-    advances : decimal[] = new decimal[0];
+    advances : double[] = new double[0];
     /** the width of each character's glyph alone */
-    widths : decimal[] = new decimal[0];
+    widths : double[] = new double[0];
 
-    def size() : _int64 {
+    def size() : long {
         return sizeof(codes);
     }
 }
@@ -543,16 +543,16 @@ class pdf_font {
         metrics = afm_font.of(which);
     }
 
-    def ascender() : decimal { return metrics.ascender; }
-    def descender() : decimal { return metrics.descender; }
-    def x_height() : decimal { return metrics.x_height; }
-    def cap_height() : decimal { return metrics.cap_height; }
-    def line_gap() : decimal { return metrics.line_gap; }
-    def bbox() : decimal[] { return metrics.bbox; }
+    def ascender() : double { return metrics.ascender; }
+    def descender() : double { return metrics.descender; }
+    def x_height() : double { return metrics.x_height; }
+    def cap_height() : double { return metrics.cap_height; }
+    def line_gap() : double { return metrics.line_gap; }
+    def bbox() : double[] { return metrics.bbox; }
 
     /** the height of a line at `size`: ascender minus descender, with the font's line gap when asked */
-    def line_height(size: decimal, include_gap: bool) : decimal {
-        gap : decimal = 0;
+    def line_height(size: double, include_gap: bool) : double {
+        gap : double = 0;
         if(include_gap) {
             gap = metrics.line_gap;
         }
@@ -560,7 +560,7 @@ class pdf_font {
     }
 
     /** the width of `text` at `size` points */
-    def width_of(text: string, size: decimal) : decimal {
+    def width_of(text: string, size: double) : double {
         return metrics.width_of(text, size);
     }
 
@@ -570,15 +570,15 @@ class pdf_font {
         run.codes = metrics.encode(text);
         glyphs := metrics.glyphs_for(text);
         run.advances = metrics.advances_for(glyphs);
-        run.widths = new decimal[glyphs.size()];
-        for(i : _int64 = 0; i < glyphs.size(); i++) {
+        run.widths = new double[glyphs.size()];
+        for(i : long = 0; i < glyphs.size(); i++) {
             run.widths[i] = metrics.width_of_glyph(glyphs.at(i));
         }
         return run;
     }
 
     /** the kerning between the last character of `left` and the first of `right` (what joining two measured words adds) */
-    def boundary_kerning(left: string, right: string) : decimal {
+    def boundary_kerning(left: string, right: string) : double {
         a := pdf_chars.code_points(left);
         b := pdf_chars.code_points(right);
         if(sizeof(a) == 0 || sizeof(b) == 0) {

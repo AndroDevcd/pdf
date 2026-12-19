@@ -20,31 +20,31 @@ def underline_span(doc: pdf_document) : string {
 def tm_ys(doc: pdf_document) : list<string> {
     result := new list<string>();
     tms := lines_ending(first_content(doc), " Tm");
-    for(i : _int64 = 0; i < tms.size(); i++) {
+    for(i : long = 0; i < tms.size(); i++) {
         result.add(word(tms.at(i), 5));
     }
     return result;
 }
 
 /** the x numbers of the `Tm` operators */
-def tm_xs(doc: pdf_document) : list<decimal> {
-    result := new list<decimal>();
+def tm_xs(doc: pdf_document) : list<double> {
+    result := new list<double>();
     tms := lines_ending(first_content(doc), " Tm");
-    for(i : _int64 = 0; i < tms.size(); i++) {
+    for(i : long = 0; i < tms.size(); i++) {
         result.add(number_at(tms.at(i), 4));
     }
     return result;
 }
 
 /** the first `w` and the first `m` of a text drawn with `options` at (72, 72): thickness and y */
-def underline_of(options: text_options) : decimal[] {
+def underline_of(options: text_options) : double[] {
     doc := plain();
     doc.canvas.text_at("hello", 72, 72, options.underline());
     stream := first_content(doc);
-    return new decimal[] { number_at(lines_ending(stream, " w").at(0), 0), number_at(lines_ending(stream, " m").at(0), 1) };
+    return new double[] { number_at(lines_ending(stream, " w").at(0), 0), number_at(lines_ending(stream, " m").at(0), 1) };
 }
 
-def near(a: decimal, b: decimal, slack: decimal) : bool {
+def near(a: double, b: double, slack: double) : bool {
     return abs(a - b) <= slack;
 }
 
@@ -64,8 +64,8 @@ tests "pdf.text" {
             expected := new char_buffer(800);
             expected.append("1 0 0 -1 0 792 cm\n");
             hexes := new string[] { "73", "69", "6d", "70", "6c", "65", "2074", "65", "78", "74" };
-            y : decimal = 773.384;
-            for(i : _int64 = 0; i < sizeof(hexes); i++) {
+            y : double = 773.384;
+            for(i : long = 0; i < sizeof(hexes); i++) {
                 expected.append("q\n1 0 0 -1 0 792 cm\nBT\n1 0 0 1 10 " + pdf_number.text(y) + " Tm\n/F1 12 Tf\n[<" + hexes[i] + "> 0] TJ\nET\nQ\n");
                 y = y - 13.872;
             }
@@ -103,7 +103,7 @@ tests "pdf.text" {
         test "a text drawn without line breaks with a decoration or a link" {
             failures := new list<string>();
             names := new string[] { "underline", "strike", "link", "go to" };
-            for(i : _int64 = 0; i < sizeof(names); i++) {
+            for(i : long = 0; i < sizeof(names); i++) {
                 options := new text_options().line_break(line_breaking.none);
                 if(i == 0) { options.underline(); }
                 if(i == 1) { options.strike(); }
@@ -132,7 +132,7 @@ tests "pdf.text" {
             failures := new list<string>();
             names := new string[] { "character spacing", "word spacing" };
             ends := new string[] { "184.74", "138.74" };
-            for(i : _int64 = 0; i < 2; i++) {
+            for(i : long = 0; i < 2; i++) {
                 options := new text_options().width(400).underline();
                 if(i == 0) { options.character_spacing(4); } else { options.word_spacing(5); }
                 doc := plain();
@@ -166,7 +166,7 @@ tests "pdf.text" {
             aligns := new text_align[] { text_align.center, text_align.center, text_align.right };
             starts := new string[] { "182.628", "205.628", "361.256" };
             ends := new string[] { "317.372", "294.372", "450" };
-            for(i : _int64 = 0; i < 3; i++) {
+            for(i : long = 0; i < 3; i++) {
                 options := new text_options().width(400).align(aligns[i]).underline();
                 if(i == 0) { options.character_spacing(4); } else { options.word_spacing(5); }
                 doc := plain();
@@ -200,18 +200,18 @@ tests "pdf.text" {
             top.canvas.text_at("baseline", 50, 50, new text_options().line_break(line_breaking.none).underline().baseline(text_baseline.top));
             alphabetic := plain();
             alphabetic.canvas.text_at("baseline", 50, 50, new text_options().line_break(line_breaking.none).underline().baseline(text_baseline.alphabetic));
-            ascent : decimal = top.canvas.current_font.ascender() / 1000 * 12;
+            ascent : double = top.canvas.current_font.ascender() / 1000 * 12;
             expect(number_at(lines_ending(first_content(alphabetic), " m").at(0), 1)).should_be_near(number_at(lines_ending(first_content(top), " m").at(0), 1) - ascent, 1e-5);
         }
         test "Symbol and ZapfDingbats take their ascent and descent from the font box" {
             failures := new list<string>();
             fonts := new standard_font[] { standard_font.symbol, standard_font.zapf_dingbats };
-            ascenders := new decimal[] { 1010, 820 };
-            descenders := new decimal[] { 0 - 293, 0 - 143 };
-            for(i : _int64 = 0; i < 2; i++) {
+            ascenders := new double[] { 1010, 820 };
+            descenders := new double[] { 0 - 293, 0 - 143 };
+            for(i : long = 0; i < 2; i++) {
                 doc := plain();
                 doc.canvas.font(fonts[i]).font_size(30);
-                expected_height : decimal = (ascenders[i] - descenders[i]) / 1000 * 30;
+                expected_height : double = (ascenders[i] - descenders[i]) / 1000 * 30;
                 if(!near(doc.canvas.current_line_height(false), expected_height, 1e-5) || !near(doc.canvas.current_line_height(true), expected_height, 1e-5)) {
                     failures.add("" + fonts[i] + ": line height " + doc.canvas.current_line_height(true));
                 }
@@ -220,7 +220,7 @@ tests "pdf.text" {
                 if(ys.size() != 1 || !near(io_strings.parse_number(ys.at(0)), 792 - (100 + ascenders[i] / 1000 * 30), 1e-5)) {
                     failures.add("" + fonts[i] + ": Tm y " + io_strings.join(ys, " "));
                 }
-                move_y : decimal = number_at(lines_ending(first_content(doc), " m").at(0), 1);
+                move_y : double = number_at(lines_ending(first_content(doc), " m").at(0), 1);
                 if(!near(move_y, 100 + expected_height - 3, 1e-5)) {
                     failures.add("" + fonts[i] + ": underline y " + move_y);
                 }
@@ -246,18 +246,18 @@ tests "pdf.text" {
         test "centred and right aligned text counts one gap for a hyphenated word" {
             failures := new list<string>();
             aligns := new text_align[] { text_align.center, text_align.right };
-            for(i : _int64 = 0; i < 2; i++) {
+            for(i : long = 0; i < 2; i++) {
                 doc := plain();
                 doc.canvas.text_at("a well-known fact", 72, 72, new text_options().width(300).align(aligns[i]).word_spacing(5).underline());
-                width : decimal = doc.canvas.width_of("a well-known fact") + 2 * 5;
-                expected_x : decimal = 72 + (300 - width) / 2;
+                width : double = doc.canvas.width_of("a well-known fact") + 2 * 5;
+                expected_x : double = 72 + (300 - width) / 2;
                 if(i == 1) {
                     expected_x = 72 + 300 - width;
                 }
-                x : decimal = tm_xs(doc).at(0);
+                x : double = tm_xs(doc).at(0);
                 stream := first_content(doc);
-                from : decimal = number_at(lines_ending(stream, " m").at(0), 0);
-                to : decimal = number_at(lines_ending(stream, " l").at(0), 0);
+                from : double = number_at(lines_ending(stream, " m").at(0), 0);
+                to : double = number_at(lines_ending(stream, " l").at(0), 0);
                 if(!near(x, expected_x, 0.01) || !near(from, x, 0.01) || !near(to, x + width, 0.01)) {
                     failures.add("" + aligns[i] + ": x " + x + " underline " + from + " -> " + to + ", expected " + expected_x);
                 }
@@ -271,13 +271,13 @@ tests "pdf.text" {
         }
         test "an underline stops at the last glyph, with and without word spacing" {
             failures := new list<string>();
-            spacings := new decimal[] { 0, 5 };
-            for(i : _int64 = 0; i < 2; i++) {
+            spacings := new double[] { 0, 5 };
+            for(i : long = 0; i < 2; i++) {
                 doc := plain();
                 doc.canvas.text_at("hello world this is a long line of text that wraps here", 72, 72, new text_options().width(150).underline().word_spacing(spacings[i]));
                 visible : string = pdf_chars.trim(first_wrapped_line("hello world this is a long line of text that wraps here", new text_options().width(150).word_spacing(spacings[i])));
-                gaps : _int64 = pdf_chars.words(visible).size() - 1;
-                to : decimal = number_at(lines_ending(first_content(doc), " l").at(0), 0);
+                gaps : long = pdf_chars.words(visible).size() - 1;
+                to : double = number_at(lines_ending(first_content(doc), " l").at(0), 0);
                 if(!near(to, 72 + doc.canvas.width_of(visible) + gaps * spacings[i], 0.01)) {
                     failures.add("word spacing " + spacings[i] + ": underline ends at " + to);
                 }
@@ -289,8 +289,8 @@ tests "pdf.text" {
             doc.canvas.text_at("hello ", 72, 72, new text_options().width(300).underline().continued());
             doc.canvas.text("world", new text_options().underline());
             stream := first_content(doc);
-            first_to : decimal = number_at(lines_ending(stream, " l").at(0), 0);
-            second_from : decimal = number_at(lines_ending(stream, " m").at(1), 0);
+            first_to : double = number_at(lines_ending(stream, " l").at(0), 0);
+            second_from : double = number_at(lines_ending(stream, " m").at(1), 0);
             expect(first_to).should_be_near(second_from, 0.01);
         }
         test "an underline keeps the trailing blank without line breaks" {
@@ -335,7 +335,7 @@ tests "pdf.text" {
         }
         test "a measurement without line breaks keeps the next text's position" {
             doc := plain();
-            next_x : decimal = doc.canvas.width_of("abc");
+            next_x : double = doc.canvas.width_of("abc");
             doc.canvas.text_at("abc", 0, 0, new text_options().continued());
             doc.canvas.height_of("X", new text_options().line_break(line_breaking.none));
             doc.canvas.text("def");
@@ -346,7 +346,7 @@ tests "pdf.text" {
         }
         test "a height is the lines times the line height" {
             doc := plain();
-            lh : decimal = doc.canvas.current_line_height(true);
+            lh : double = doc.canvas.current_line_height(true);
             expect(doc.canvas.height_of("one line", new text_options().width(300))).should_be_near(lh, 1e-9);
             expect(doc.canvas.height_of("one\ntwo\nthree", new text_options().width(300).line_gap(2))).should_be_near(3 * (lh + 2), 1e-9);
             expect(doc.canvas.height_of("one\ntwo", new text_options())).named("without a width the right margin bounds the text").should_be_near(2 * lh, 1e-9);

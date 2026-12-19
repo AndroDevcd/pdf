@@ -54,14 +54,14 @@ class pdf_document {
     producer : string = "Sharp pdf";
     /** the fonts used, by PostScript name */
     fonts : dictionary<string, pdf_font> = new dictionary<string, pdf_font>();
-    private font_count : _int64 = 0;
+    private font_count : long = 0;
     /** graphics state objects by their opacity, so that one opacity is one object */
     opacity_registry : dictionary<string, pdf_object> = new dictionary<string, pdf_object>();
     opacity_names : dictionary<string, string> = new dictionary<string, string>();
-    private opacity_count : _int64 = 0;
+    private opacity_count : long = 0;
     /** images by the path they were read from, so a file used twice is embedded once */
     image_registry : dictionary<string, pdf_image> = new dictionary<string, pdf_image>();
-    image_count : _int64 = 0;
+    image_count : long = 0;
     /** XML appended to the XMP metadata besides the information */
     extra_xmp : char_buffer = new char_buffer(16);
     /** the options the next page is made with when none are given */
@@ -76,7 +76,7 @@ class pdf_document {
     static open : pdf_document? = null;
     private info_object : pdf_object? = null;
     private metadata_object : pdf_object? = null;
-    private file_id : _int8[]? = null;
+    private file_id : char[]? = null;
 
     /** an empty document (no page yet) with Helvetica 12 as its font */
     pdf_document() {
@@ -114,13 +114,13 @@ class pdf_document {
 
     /** makes the pages set up before `builder` whose blocks never ran, so that pages keep their order */
     def realize_pending_before(builder: pdf_page_builder) {
-        index : _int64 = 0 - 1;
-        for(i : _int64 = 0; i < pending_pages.size(); i++) {
+        index : long = 0 - 1;
+        for(i : long = 0; i < pending_pages.size(); i++) {
             if((pending_pages.at(i) as object) == (builder as object)) {
                 index = i;
             }
         }
-        for(k : _int64 = 0; k < index; k++) {
+        for(k : long = 0; k < index; k++) {
             first := pending_pages.at(0);
             pending_pages.remove_at(0);
             first.render();
@@ -165,7 +165,7 @@ class pdf_document {
     }
 
     /** the object with number `id` */
-    def object_at(id: _int64) : pdf_object {
+    def object_at(id: long) : pdf_object {
         return objects.at(id - 1);
     }
 
@@ -199,7 +199,7 @@ class pdf_document {
         pages_root.data.put_number("Count", pages.size());
         canvas.x = made.margins.left;
         canvas.y = made.margins.top;
-        canvas.ctm = new decimal[] { 1, 0, 0, 1, 0, 0 };
+        canvas.ctm = new double[] { 1, 0, 0, 1, 0, 0 };
         canvas.ctm_stack = new list<saved_matrix>();
         canvas.transform(1, 0, 0, 0 - 1, 0, made.height);
         return made;
@@ -214,7 +214,7 @@ class pdf_document {
     }
 
     /** draws on page `index` (from 0) again; the transformations are those its content ends with */
-    def switch_to_page(index: _int64) : pdf_page {
+    def switch_to_page(index: long) : pdf_page {
         if(index < 0 || index >= pages.size()) {
             throw new pdf_exception("switch_to_page(" + index + ") out of bounds, the document has " + pages.size() + " pages");
         }
@@ -255,7 +255,7 @@ class pdf_document {
     }
 
     /** the graphics state object for an opacity (fill, stroke; -1 for one not set), and its resource name */
-    def opacity_state(fill: decimal, stroke: decimal) : pdf_object {
+    def opacity_state(fill: double, stroke: double) : pdf_object {
         key : string = opacity_key(fill, stroke);
         found := opacity_registry.at(key);
         if(found != null) {
@@ -277,11 +277,11 @@ class pdf_document {
     }
 
     /** the resource name of an opacity state made by opacity_state() */
-    def opacity_name(fill: decimal, stroke: decimal) : string {
+    def opacity_name(fill: double, stroke: double) : string {
         return opacity_names[opacity_key(fill, stroke)];
     }
 
-    private static def opacity_key(fill: decimal, stroke: decimal) : string {
+    private static def opacity_key(fill: double, stroke: double) : string {
         a : string = "null";
         b : string = "null";
         if(fill >= 0) {
@@ -345,11 +345,11 @@ class pdf_document {
     }
 
     /** the file identifier: the MD5 of the information, the way pdfkit makes it */
-    def generate_file_id() : _int8[] {
+    def generate_file_id() : char[] {
         text := new char_buffer(128);
         text.append(io_strings.int_to_string(created.to_instant().to_epoch_milli()));
         text.append_char('\n');
-        for(i : _int64 = 0; i < info.keys.size(); i++) {
+        for(i : long = 0; i < info.keys.size(); i++) {
             key : string = info.keys.at(i);
             value := info.members[key];
             text.append(key);
@@ -375,19 +375,19 @@ class pdf_document {
     }
 
     /** a destination at a point of the current page (canvas coordinates: y from the top), zoom unchanged */
-    def add_named_destination(name: string, x: decimal, y: decimal) : self {
+    def add_named_destination(name: string, x: double, y: double) : self {
         destinations.add(name, pdf_value.array().add_ref(current_page().dictionary).add_name("XYZ")
             .add_number(x).add_number(current_page().height - y).add_null());
         return self;
     }
 
     /** a destination with a fit mode of your own: `kind` is FitH, FitV, Fit...; `values` follow it */
-    def add_named_destination(name: string, kind: string, values: decimal[]) : self {
+    def add_named_destination(name: string, kind: string, values: double[]) : self {
         made := pdf_value.array().add_ref(current_page().dictionary).add_name(kind);
         if(kind == "XYZ" && sizeof(values) >= 2) {
             values[1] = current_page().height - values[1];
         }
-        for(i : _int64 = 0; i < sizeof(values); i++) {
+        for(i : long = 0; i < sizeof(values); i++) {
             made.add_number(values[i]);
         }
         destinations.add(name, made);
@@ -455,8 +455,8 @@ class pdf_document {
     static def escape_xml(value: string) : string {
         points := pdf_chars.code_points(value);
         out := new char_buffer(sizeof(points) + 16);
-        for(i : _int64 = 0; i < sizeof(points); i++) {
-            p : _int64 = points[i];
+        for(i : long = 0; i < sizeof(points); i++) {
+            p : long = points[i];
             allowed : bool = p == 9 || p == 10 || p == 13 || (p >= 0x20 && p <= 0xD7FF) || (p >= 0xE000 && p <= 0xFFFD) || (p >= 0x10000 && p <= 0x10FFFF);
             if(!allowed) {
                 continue;
@@ -482,12 +482,12 @@ class pdf_document {
         if(page == null) {
             add_page();
         }
-        for(i : _int64 = 0; i < pages.size(); i++) {
+        for(i : long = 0; i < pages.size(); i++) {
             pages.at(i).end();
         }
         made := add_object();
         info_object = made;
-        for(i : _int64 = 0; i < info.keys.size(); i++) {
+        for(i : long = 0; i < info.keys.size(); i++) {
             key : string = info.keys.at(i);
             entry := add_object(info.members[key]);
             entry.end();
@@ -495,7 +495,7 @@ class pdf_document {
         }
         made.end();
         names_list := fonts.keys();
-        for(i : _int64 = 0; i < names_list.size(); i++) {
+        for(i : long = 0; i < names_list.size(); i++) {
             fonts[names_list.at(i)].finalize();
         }
         xmp : string = xmp_text();
@@ -512,21 +512,21 @@ class pdf_document {
     }
 
     /** the whole file */
-    def to_bytes() : _int8[] {
+    def to_bytes() : char[] {
         end();
         out := new char_buffer(65536);
         out.append("%PDF-" + version + "\n");
         out.append_char('%');
         out.append_char(0xFF); out.append_char(0xFF); out.append_char(0xFF); out.append_char(0xFF);
         out.append_char('\n');
-        for(i : _int64 = 0; i < objects.size(); i++) {
+        for(i : long = 0; i < objects.size(); i++) {
             objects.at(i).write_to(out);
         }
-        xref_offset : _int64 = out.length();
+        xref_offset : long = out.length();
         out.append("xref\n");
         out.append("0 " + (objects.size() + 1) + "\n");
         out.append("0000000000 65535 f \n");
-        for(i : _int64 = 0; i < objects.size(); i++) {
+        for(i : long = 0; i < objects.size(); i++) {
             out.append(io_strings.pad_left(io_strings.int_to_string(objects.at(i).offset), 10, '0'));
             out.append(" 00000 n \n");
         }
@@ -540,7 +540,7 @@ class pdf_document {
         out.append("\nstartxref\n");
         out.append(io_strings.int_to_string(xref_offset));
         out.append("\n%%EOF\n");
-        return out.to_array() ?: new _int8[0];
+        return out.to_array() ?: new char[0];
     }
 
     /** the file as text (its bytes read as characters), for looking at what was written */

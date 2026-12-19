@@ -13,12 +13,12 @@ import ( std.io, std.math )
  *     paper.a4.landscape()          // the sides swapped
  */
 class paper {
-    width : decimal;
-    height : decimal;
+    width : double;
+    height : double;
     /** the name pdfkit knows it by (empty for a size of your own) */
     name : string = "";
 
-    paper(width: decimal, height: decimal, name: string) {
+    paper(width: double, height: double, name: string) {
         self->width = width;
         self->height = height;
         self->name = name;
@@ -85,7 +85,7 @@ class paper {
     static def of_name(name: string) : paper? {
         wanted : string = io_strings.to_upper(name);
         sizes := all();
-        for(i : _int64 = 0; i < sizeof(sizes); i++) {
+        for(i : long = 0; i < sizeof(sizes); i++) {
             if(sizes[i].name == wanted) {
                 return sizes[i];
             }
@@ -94,7 +94,7 @@ class paper {
     }
 
     /** a size of your own, in points */
-    static def of_size(width: decimal, height: decimal) : paper {
+    static def of_size(width: double, height: double) : paper {
         return new paper(width, height, "");
     }
 
@@ -106,15 +106,15 @@ class paper {
 
 /** the room kept free at the four sides of a page, in points */
 class page_margins {
-    top : decimal = 72;
-    right : decimal = 72;
-    bottom : decimal = 72;
-    left : decimal = 72;
+    top : double = 72;
+    right : double = 72;
+    bottom : double = 72;
+    left : double = 72;
 
     page_margins() {
     }
 
-    page_margins(top: decimal, right: decimal, bottom: decimal, left: decimal) {
+    page_margins(top: double, right: double, bottom: double, left: double) {
         self->top = top;
         self->right = right;
         self->bottom = bottom;
@@ -122,7 +122,7 @@ class page_margins {
     }
 
     /** the same margin on every side */
-    static def all(size: decimal) : page_margins {
+    static def all(size: double) : page_margins {
         return new page_margins(size, size, size, size);
     }
 
@@ -142,9 +142,9 @@ class page_options {
     /** the font set when the page starts, or null to keep the document's */
     font : standard_font? = null;
     /** the font size set when the page starts, or 0 to keep the document's */
-    font_size : decimal = 0;
+    font_size : double = 0;
     /** the page's UserUnit (1 = a point) */
-    user_unit : decimal = 1;
+    user_unit : double = 1;
 
     def copy() : page_options {
         made := new page_options();
@@ -171,8 +171,8 @@ class page_options {
 class pdf_page {
     document : pdf_document;
     options : page_options;
-    width : decimal;
-    height : decimal;
+    width : double;
+    height : double;
     margins : page_margins;
     /** the content stream */
     content : pdf_object;
@@ -181,10 +181,10 @@ class pdf_page {
     /** the page dictionary object */
     dictionary : pdf_object;
     /** the transformation the page's content stream ends with, kept while another page is drawn on */
-    ctm : decimal[] = new decimal[] { 1, 0, 0, 1, 0, 0 };
+    ctm : double[] = new double[] { 1, 0, 0, 1, 0, 0 };
     ctm_stack : list<saved_matrix> = new list<saved_matrix>();
     /** the page's number in the document, from 0 */
-    index : _int64 = 0;
+    index : long = 0;
 
     pdf_page(document: pdf_document, options: page_options) {
         self->document = document;
@@ -229,17 +229,17 @@ class pdf_page {
     }
 
     /** the width between the margins */
-    def content_width() : decimal {
+    def content_width() : double {
         return width - margins.left - margins.right;
     }
 
     /** the height between the margins */
-    def content_height() : decimal {
+    def content_height() : double {
         return height - margins.top - margins.bottom;
     }
 
     /** the lowest y (from the top) content may reach: the height less the bottom margin */
-    def max_y() : decimal {
+    def max_y() : double {
         return height - margins.bottom;
     }
 

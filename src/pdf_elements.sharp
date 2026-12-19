@@ -51,13 +51,13 @@ def from_top() : pdf_document {
     return doc;
 }
 /** the font text starts in (Helvetica 12 unless set) */
-def default_font(which: standard_font, size: decimal) : pdf_document {
+def default_font(which: standard_font, size: double) : pdf_document {
     doc := pdf_document.open_document();
     doc.canvas.font(which, size);
     return doc;
 }
 /** room under every line of text, from now on */
-def line_gap(points: decimal) : pdf_document {
+def line_gap(points: double) : pdf_document {
     doc := pdf_document.open_document();
     doc.canvas.set_line_gap(points);
     return doc;
@@ -81,12 +81,12 @@ def page(size: paper) : pdf_page_builder {
 }
 
 /** a page of a size of your own, in points */
-def page(width: decimal, height: decimal) : pdf_page_builder {
+def page(width: double, height: double) : pdf_page_builder {
     return new pdf_page_builder(pdf_document.open_document()).size(paper.of_size(width, height));
 }
 
 /** a page of a size of your own whose content is the block */
-def page(width: decimal, height: decimal, block: ()()) : pdf_page_builder {
+def page(width: double, height: double, block: ()()) : pdf_page_builder {
     return new pdf_page_builder(pdf_document.open_document()).size(paper.of_size(width, height)).content(block);
 }
 
@@ -105,42 +105,42 @@ def text(content: string) : text_element {
 }
 
 /** a straight line from (x1, y1) to (x2, y2); stroked in black unless `stroke(colour)` says otherwise */
-def line(x1: decimal, y1: decimal, x2: decimal, y2: decimal) : shape_element {
-    made := new shape_element(shape_element.kind_line, new decimal[] { x1, y1, x2, y2 });
+def line(x1: double, y1: double, x2: double, y2: double) : shape_element {
+    made := new shape_element(shape_element.kind_line, new double[] { x1, y1, x2, y2 });
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** a rectangle with its corner at (x, y) */
-def rect(x: decimal, y: decimal, width: decimal, height: decimal) : shape_element {
-    made := new shape_element(shape_element.kind_rect, new decimal[] { x, y, width, height });
+def rect(x: double, y: double, width: double, height: double) : shape_element {
+    made := new shape_element(shape_element.kind_rect, new double[] { x, y, width, height });
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** a rectangle with rounded corners */
-def rounded_rect(x: decimal, y: decimal, width: decimal, height: decimal, radius: decimal) : shape_element {
-    made := new shape_element(shape_element.kind_rounded_rect, new decimal[] { x, y, width, height, radius });
+def rounded_rect(x: double, y: double, width: double, height: double, radius: double) : shape_element {
+    made := new shape_element(shape_element.kind_rounded_rect, new double[] { x, y, width, height, radius });
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** a circle around (x, y) */
-def circle(x: decimal, y: decimal, radius: decimal) : shape_element {
-    made := new shape_element(shape_element.kind_circle, new decimal[] { x, y, radius });
+def circle(x: double, y: double, radius: double) : shape_element {
+    made := new shape_element(shape_element.kind_circle, new double[] { x, y, radius });
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** an ellipse around (x, y) with the radii rx and ry */
-def ellipse(x: decimal, y: decimal, rx: decimal, ry: decimal) : shape_element {
-    made := new shape_element(shape_element.kind_ellipse, new decimal[] { x, y, rx, ry });
+def ellipse(x: double, y: double, rx: double, ry: double) : shape_element {
+    made := new shape_element(shape_element.kind_ellipse, new double[] { x, y, rx, ry });
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** a closed polygon through the points x, y, x, y, ... */
-def polygon(points: decimal[]) : shape_element {
+def polygon(points: double[]) : shape_element {
     made := new shape_element(shape_element.kind_polygon, points);
     pdf_page_builder.open_page().add(made);
     return made;
@@ -148,7 +148,7 @@ def polygon(points: decimal[]) : shape_element {
 
 /** an SVG path (`M 10 10 L 100 10 Q 150 60 100 110 Z`), in the page's coordinates */
 def path(svg: string) : shape_element {
-    made := new shape_element(shape_element.kind_path, new decimal[0]);
+    made := new shape_element(shape_element.kind_path, new double[0]);
     made.svg = svg;
     pdf_page_builder.open_page().add(made);
     return made;
@@ -162,7 +162,7 @@ def image(source: file) : image_element {
 }
 
 /** an image from the bytes of a PNG or JPEG */
-def image(bytes: _int8[]) : image_element {
+def image(bytes: char[]) : image_element {
     made := new image_element(pdf_image.of_bytes(bytes));
     pdf_page_builder.open_page().add(made);
     return made;
@@ -184,7 +184,7 @@ def link(url: string) : link_element {
 }
 
 /** a link to page `index` (from 0) over a rectangle */
-def link_to_page(index: _int64) : link_element {
+def link_to_page(index: long) : link_element {
     made := new link_element();
     made.page_index = index;
     pdf_page_builder.open_page().add(made);
@@ -200,14 +200,14 @@ def go_to(name: string) : link_element {
 }
 
 /** moves the flow position down by `points` */
-def gap(points: decimal) : gap_element {
+def gap(points: double) : gap_element {
     made := new gap_element(points);
     pdf_page_builder.open_page().add(made);
     return made;
 }
 
 /** the font the flow's text goes on in, from here */
-def font(which: standard_font, size: decimal) : font_element {
+def font(which: standard_font, size: double) : font_element {
     made := new font_element(which, size);
     pdf_page_builder.open_page().add(made);
     return made;
@@ -216,9 +216,9 @@ def font(which: standard_font, size: decimal) : font_element {
 /* ------------------------------------------------------------------ colours */
 
 /** red, green and blue as fractions 0 .. 1 */
-def rgb(r: decimal, g: decimal, b: decimal) : pdf_color { return pdf_color.rgb(r, g, b); }
+def rgb(r: double, g: double, b: double) : pdf_color { return pdf_color.rgb(r, g, b); }
 /** cyan, magenta, yellow and black as fractions 0 .. 1 */
-def cmyk(c: decimal, m: decimal, y: decimal, k: decimal) : pdf_color { return pdf_color.cmyk(c, m, y, k); }
+def cmyk(c: double, m: double, y: double, k: double) : pdf_color { return pdf_color.cmyk(c, m, y, k); }
 /** a grey level: 0 black, 1 white (also pdf_color.grey(level)) */
 const light_grey : pdf_color = pdf_color.grey(0.8);
 /** a colour by CSS name or `#rrggbb`; throws pdf_exception for a name it does not know */
@@ -310,18 +310,18 @@ class pdf_page_builder {
     }
 
     /** the same margin on every side */
-    def margins(all: decimal) : self {
+    def margins(all: double) : self {
         options.margins = page_margins.all(all);
         return self;
     }
 
-    def margins(top: decimal, right: decimal, bottom: decimal, left: decimal) : self {
+    def margins(top: double, right: double, bottom: double, left: double) : self {
         options.margins = new page_margins(top, right, bottom, left);
         return self;
     }
 
     /** the margins, then the content */
-    def margins(all: decimal, block: ()()) : self {
+    def margins(all: double, block: ()()) : self {
         margins(all);
         return content(block);
     }
@@ -332,7 +332,7 @@ class pdf_page_builder {
     }
 
     /** the font text on the page starts in */
-    def font(which: standard_font, size: decimal) : self {
+    def font(which: standard_font, size: double) : self {
         options.font = which;
         options.font_size = size;
         return self;
@@ -359,7 +359,7 @@ class pdf_page_builder {
         if(page == null) {
             document.realize_pending_before(self);
             page = document.add_page(options);
-            for(i : _int64 = 0; i < document.pending_pages.size(); i++) {
+            for(i : long = 0; i < document.pending_pages.size(); i++) {
                 if((document.pending_pages.at(i) as object) == (self as object)) {
                     document.pending_pages.remove_at(i);
                     break;
@@ -376,7 +376,7 @@ class pdf_page_builder {
         }
         done = true;
         made := make();
-        for(i : _int64 = 0; i < elements.size(); i++) {
+        for(i : long = 0; i < elements.size(); i++) {
             elements.at(i).render(document, made);
         }
     }
@@ -390,7 +390,7 @@ class pdf_element {
     def render(document: pdf_document, page: pdf_page);
 
     /** y of the canvas (from the top) for a y of the API */
-    static def flip(document: pdf_document, y: decimal) : decimal {
+    static def flip(document: pdf_document, y: double) : double {
         if(document.from_top) {
             return y;
         }
@@ -415,35 +415,35 @@ class text_element base pdf_element {
     content : string;
     options : text_options = new text_options();
     private has_position : bool = false;
-    private x : decimal = 0;
-    private y : decimal = 0;
+    private x : double = 0;
+    private y : double = 0;
     private font_set : standard_font? = null;
-    private size_set : decimal = 0;
+    private size_set : double = 0;
     private color_set : pdf_color? = null;
-    private opacity_set : decimal = 0 - 1;
+    private opacity_set : double = 0 - 1;
 
     text_element(content: string) {
         self->content = content;
     }
 
     /** the left edge and the top of the first line */
-    def at(x: decimal, y: decimal) : self { has_position = true; self->x = x; self->y = y; return self; }
-    def width(w: decimal) : self { options.width(w); return self; }
+    def at(x: double, y: double) : self { has_position = true; self->x = x; self->y = y; return self; }
+    def width(w: double) : self { options.width(w); return self; }
     /** the height the text may take; it stops there */
-    def height(h: decimal) : self { options.height(h); return self; }
+    def height(h: double) : self { options.height(h); return self; }
     def align(a: text_align) : self { options.align(a); return self; }
-    def font(which: standard_font, size: decimal) : self { font_set = which; size_set = size; return self; }
+    def font(which: standard_font, size: double) : self { font_set = which; size_set = size; return self; }
     def font(which: standard_font) : self { font_set = which; return self; }
-    def size(points: decimal) : self { size_set = points; return self; }
+    def size(points: double) : self { size_set = points; return self; }
     def color(c: pdf_color) : self { color_set = c; return self; }
-    def color(c: pdf_color, opacity: decimal) : self { color_set = c; opacity_set = opacity; return self; }
-    def line_gap(g: decimal) : self { options.line_gap(g); return self; }
-    def word_spacing(s: decimal) : self { options.word_spacing(s); return self; }
-    def character_spacing(s: decimal) : self { options.character_spacing(s); return self; }
-    def horizontal_scaling(percent: decimal) : self { options.horizontal_scaling(percent); return self; }
-    def indent(points: decimal) : self { options.indent(points); return self; }
-    def indent_all_lines(points: decimal) : self { options.indent_all_lines(points); return self; }
-    def columns(count: _int64, gap: decimal) : self { options.columns(count, gap); return self; }
+    def color(c: pdf_color, opacity: double) : self { color_set = c; opacity_set = opacity; return self; }
+    def line_gap(g: double) : self { options.line_gap(g); return self; }
+    def word_spacing(s: double) : self { options.word_spacing(s); return self; }
+    def character_spacing(s: double) : self { options.character_spacing(s); return self; }
+    def horizontal_scaling(percent: double) : self { options.horizontal_scaling(percent); return self; }
+    def indent(points: double) : self { options.indent(points); return self; }
+    def indent_all_lines(points: double) : self { options.indent_all_lines(points); return self; }
+    def columns(count: long, gap: double) : self { options.columns(count, gap); return self; }
     /** the next text goes on where this one ends */
     def continued() : self { options.continued(); return self; }
     /** a text cut off by its height ends in an ellipsis */
@@ -456,19 +456,19 @@ class text_element base pdf_element {
     def underline() : self { options.underline(); return self; }
     def strike() : self { options.strike(); return self; }
     def link(url: string) : self { options.link(url); return self; }
-    def link_to_page(index: _int64) : self { options.link_to_page(index); return self; }
+    def link_to_page(index: long) : self { options.link_to_page(index); return self; }
     /** the text is a link to the named destination */
     def go_to(name: string) : self { options.go_to(name); return self; }
     /** the text's place becomes the named destination `name` */
     def anchor(name: string) : self { options.destination(name); return self; }
-    def paragraph_gap(g: decimal) : self { options.paragraph_gap(g); return self; }
+    def paragraph_gap(g: double) : self { options.paragraph_gap(g); return self; }
     def oblique() : self { options.oblique(); return self; }
-    def oblique(degrees: decimal) : self { options.oblique(degrees); return self; }
+    def oblique(degrees: double) : self { options.oblique(degrees); return self; }
     def outlined() : self { options.outlined(); return self; }
-    def decoration_thickness(t: decimal) : self { options.decoration_thickness(t); return self; }
-    def underline_offset(offset: decimal) : self { options.underline_offset(offset); return self; }
+    def decoration_thickness(t: double) : self { options.decoration_thickness(t); return self; }
+    def underline_offset(offset: double) : self { options.underline_offset(offset); return self; }
     def baseline(b: text_baseline) : self { options.baseline(b); return self; }
-    def rotation(degrees: decimal) : self { options.rotation(degrees); return self; }
+    def rotation(degrees: double) : self { options.rotation(degrees); return self; }
 
     override def render(document: pdf_document, page: pdf_page) {
         canvas := document.canvas;
@@ -505,60 +505,60 @@ class text_element base pdf_element {
  * A shape with neither `fill` nor `stroke` is stroked in black. `width` is the line width.
  */
 class shape_element base pdf_element {
-    static const kind_line : _int64 = 0;
-    static const kind_rect : _int64 = 1;
-    static const kind_rounded_rect : _int64 = 2;
-    static const kind_circle : _int64 = 3;
-    static const kind_ellipse : _int64 = 4;
-    static const kind_polygon : _int64 = 5;
-    static const kind_path : _int64 = 6;
+    static const kind_line : long = 0;
+    static const kind_rect : long = 1;
+    static const kind_rounded_rect : long = 2;
+    static const kind_circle : long = 3;
+    static const kind_ellipse : long = 4;
+    static const kind_polygon : long = 5;
+    static const kind_path : long = 6;
 
-    kind : _int64;
-    values : decimal[];
+    kind : long;
+    values : double[];
     svg : string = "";
-    private line_width_set : decimal = 0 - 1;
+    private line_width_set : double = 0 - 1;
     private stroke_set : bool = false;
     private stroke_color_set : pdf_color? = null;
     private fill_set : bool = false;
     private fill_color_set : pdf_color? = null;
-    private dash_lengths : decimal[]? = null;
-    private dash_phase : decimal = 0;
-    private opacity_set : decimal = 0 - 1;
+    private dash_lengths : double[]? = null;
+    private dash_phase : double = 0;
+    private opacity_set : double = 0 - 1;
     private cap_set : line_cap? = null;
     private join_set : line_join? = null;
     private even_odd : bool = false;
-    private rotation_set : decimal = 0;
-    private rotation_x : decimal = 0;
-    private rotation_y : decimal = 0;
+    private rotation_set : double = 0;
+    private rotation_x : double = 0;
+    private rotation_y : double = 0;
 
-    shape_element(kind: _int64, values: decimal[]) {
+    shape_element(kind: long, values: double[]) {
         self->kind = kind;
         self->values = values;
     }
 
     /** the line width */
-    def width(w: decimal) : self { line_width_set = w; return self; }
+    def width(w: double) : self { line_width_set = w; return self; }
     def stroke() : self { stroke_set = true; return self; }
     def stroke(c: pdf_color) : self { stroke_set = true; stroke_color_set = c; return self; }
     def fill() : self { fill_set = true; return self; }
     def fill(c: pdf_color) : self { fill_set = true; fill_color_set = c; return self; }
     /** filled with `c` at `opacity` (0 clear to 1 solid) */
-    def fill(c: pdf_color, opacity: decimal) : self { fill_set = true; fill_color_set = c; opacity_set = opacity; return self; }
+    def fill(c: pdf_color, opacity: double) : self { fill_set = true; fill_color_set = c; opacity_set = opacity; return self; }
     /** the even-odd rule decides what is inside */
     def fill_even_odd(c: pdf_color) : self { fill_set = true; fill_color_set = c; even_odd = true; return self; }
     /** dashes of `on` points with gaps of the same length */
-    def dash(on: decimal) : self { dash_lengths = new decimal[] { on, on }; return self; }
-    def dash(on: decimal, off: decimal) : self { dash_lengths = new decimal[] { on, off }; return self; }
-    def dash(lengths: decimal[], phase: decimal) : self { dash_lengths = lengths; dash_phase = phase; return self; }
-    def opacity(o: decimal) : self { opacity_set = o; return self; }
+    def dash(on: double) : self { dash_lengths = new double[] { on, on }; return self; }
+    def dash(on: double, off: double) : self { dash_lengths = new double[] { on, off }; return self; }
+    def dash(lengths: double[], phase: double) : self { dash_lengths = lengths; dash_phase = phase; return self; }
+    def opacity(o: double) : self { opacity_set = o; return self; }
     def cap(c: line_cap) : self { cap_set = c; return self; }
     def join(j: line_join) : self { join_set = j; return self; }
     /** the shape turned by `degrees` around (x, y) */
-    def rotate(degrees: decimal, x: decimal, y: decimal) : self { rotation_set = degrees; rotation_x = x; rotation_y = y; return self; }
+    def rotate(degrees: double, x: double, y: double) : self { rotation_set = degrees; rotation_x = x; rotation_y = y; return self; }
 
     override def render(document: pdf_document, page: pdf_page) {
         c := document.canvas;
-        h : decimal = document.current_page().height;
+        h : double = document.current_page().height;
         c.save();
         if(opacity_set >= 0) {
             c.opacity(opacity_set);
@@ -590,8 +590,8 @@ class shape_element base pdf_element {
         } else if(kind == kind_ellipse) {
             c.ellipse(values[0], flip(document, values[1]), values[2], values[3]);
         } else if(kind == kind_polygon) {
-            flipped := new decimal[sizeof(values)];
-            for(i : _int64 = 0; i < sizeof(values); i++) {
+            flipped := new double[sizeof(values)];
+            for(i : long = 0; i < sizeof(values); i++) {
                 if(i % 2 == 1) {
                     flipped[i] = flip(document, values[i]);
                 } else {
@@ -630,7 +630,7 @@ class shape_element base pdf_element {
     }
 
     /** the canvas y of the top edge of a box whose API y is its bottom (or top, with from_top) */
-    private static def top_of(document: pdf_document, y: decimal, height: decimal) : decimal {
+    private static def top_of(document: pdf_document, y: double, height: double) : double {
         if(document.from_top) {
             return y;
         }
@@ -653,25 +653,25 @@ class image_element base pdf_element {
     source : pdf_image;
     options : image_options = new image_options();
     private has_position : bool = false;
-    private x : decimal = 0;
-    private y : decimal = 0;
+    private x : double = 0;
+    private y : double = 0;
 
     image_element(source: pdf_image) {
         self->source = source;
     }
 
-    def at(x: decimal, y: decimal) : self { has_position = true; self->x = x; self->y = y; return self; }
-    def width(w: decimal) : self { options.width(w); return self; }
-    def height(h: decimal) : self { options.height(h); return self; }
-    def scale(factor: decimal) : self { options.scale(factor); return self; }
-    def fit(w: decimal, h: decimal) : self { options.fit(w, h); return self; }
-    def scale_down(w: decimal, h: decimal) : self { options.scale_down(w, h); return self; }
-    def cover(w: decimal, h: decimal) : self { options.cover(w, h); return self; }
+    def at(x: double, y: double) : self { has_position = true; self->x = x; self->y = y; return self; }
+    def width(w: double) : self { options.width(w); return self; }
+    def height(h: double) : self { options.height(h); return self; }
+    def scale(factor: double) : self { options.scale(factor); return self; }
+    def fit(w: double, h: double) : self { options.fit(w, h); return self; }
+    def scale_down(w: double, h: double) : self { options.scale_down(w, h); return self; }
+    def cover(w: double, h: double) : self { options.cover(w, h); return self; }
     def align(a: image_align) : self { options.align(a); return self; }
     def valign(v: image_valign) : self { options.valign(v); return self; }
     def flip_horizontal() : self { options.flip_horizontal(); return self; }
     def flip_vertical() : self { options.flip_vertical(); return self; }
-    def opacity(o: decimal) : self { options.opacity(o); return self; }
+    def opacity(o: double) : self { options.opacity(o); return self; }
     def link(url: string) : self { options.link(url); return self; }
     def go_to(name: string) : self { options.go_to(name); return self; }
     def anchor(name: string) : self { options.destination(name); return self; }
@@ -683,10 +683,10 @@ class image_element base pdf_element {
             canvas.image(source, options);
             return;
         }
-        top : decimal = y;
+        top : double = y;
         if(!document.from_top) {
-            size : decimal[] = pdf_canvas.image_size(source, options);
-            box_height : decimal = size[1];
+            size : double[] = pdf_canvas.image_size(source, options);
+            box_height : double = size[1];
             if(options.fit_box != null || options.scale_down_box != null || options.cover_box != null) {
                 box_height = size[3];
             }
@@ -707,21 +707,21 @@ class image_element base pdf_element {
  */
 class link_element base pdf_element {
     url : string = "";
-    page_index : _int64 = 0 - 1;
+    page_index : long = 0 - 1;
     destination : string = "";
-    private x : decimal = 0;
-    private y : decimal = 0;
-    private w : decimal = 0;
-    private h : decimal = 0;
+    private x : double = 0;
+    private y : double = 0;
+    private w : double = 0;
+    private h : double = 0;
 
-    def at(x: decimal, y: decimal) : self { self->x = x; self->y = y; return self; }
-    def width(w: decimal) : self { self->w = w; return self; }
-    def height(h: decimal) : self { self->h = h; return self; }
+    def at(x: double, y: double) : self { self->x = x; self->y = y; return self; }
+    def width(w: double) : self { self->w = w; return self; }
+    def height(h: double) : self { self->h = h; return self; }
     /** the rectangle in one call */
-    def rect(x: decimal, y: decimal, w: decimal, h: decimal) : self { self->x = x; self->y = y; self->w = w; self->h = h; return self; }
+    def rect(x: double, y: double, w: double, h: double) : self { self->x = x; self->y = y; self->w = w; self->h = h; return self; }
 
     override def render(document: pdf_document, page: pdf_page) {
-        top : decimal = y;
+        top : double = y;
         if(!document.from_top) {
             top = document.current_page().height - y - h;
         }
@@ -737,9 +737,9 @@ class link_element base pdf_element {
 
 /** `gap(points)`: the flow position moves down */
 class gap_element base pdf_element {
-    points : decimal;
+    points : double;
 
-    gap_element(points: decimal) {
+    gap_element(points: double) {
         self->points = points;
     }
 
@@ -751,9 +751,9 @@ class gap_element base pdf_element {
 /** `font(which, size)`: the font of the text that follows in the flow */
 class font_element base pdf_element {
     which : standard_font;
-    size : decimal;
+    size : double;
 
-    font_element(which: standard_font, size: decimal) {
+    font_element(which: standard_font, size: double) {
         self->which = which;
         self->size = size;
     }

@@ -44,12 +44,12 @@ class pdf {
     }
 
     /** the width of `text` in a standard font at `size` points, as it is measured for wrapping */
-    static def width_of(text: string, font: standard_font, size: decimal) : decimal {
+    static def width_of(text: string, font: standard_font, size: double) : double {
         return afm_font.of(font).width_of(text, size);
     }
 
     /** the height of a line in a standard font at `size`: ascender to descender plus the font's line gap */
-    static def line_height(font: standard_font, size: decimal) : decimal {
+    static def line_height(font: standard_font, size: double) : double {
         m := afm_font.of(font);
         return (m.ascender + m.line_gap - m.descender) / 1000 * size;
     }

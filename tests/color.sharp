@@ -13,7 +13,7 @@ def parts(c: pdf_color?) : string {
         return "null";
     }
     out := new char_buffer(32);
-    for(i : _int64 = 0; i < sizeof(c!!.components); i++) {
+    for(i : long = 0; i < sizeof(c!!.components); i++) {
         if(i > 0) {
             out.append_char(' ');
         }

@@ -4,10 +4,10 @@ import ( std.io, std.math )
 
 /** one command of an SVG path and its numbers */
 class svg_command {
-    letter : _int64;
-    args : list<decimal> = new list<decimal>();
+    letter : long;
+    args : list<double> = new list<double>();
 
-    svg_command(letter: _int64) {
+    svg_command(letter: long) {
         self->letter = letter;
     }
 }
@@ -24,14 +24,14 @@ class svg_command {
  */
 class pdf_svg_path {
     private canvas : pdf_canvas;
-    private cx : decimal = 0;
-    private cy : decimal = 0;
-    private px : decimal = 0;
-    private py : decimal = 0;
+    private cx : double = 0;
+    private cy : double = 0;
+    private px : double = 0;
+    private py : double = 0;
     private has_control : bool = false;
-    private sx : decimal = 0;
-    private sy : decimal = 0;
-    private prev : _int64 = 0;
+    private sx : double = 0;
+    private sy : double = 0;
+    private prev : long = 0;
 
     private pdf_svg_path(canvas: pdf_canvas) {
         self->canvas = canvas;
@@ -41,13 +41,13 @@ class pdf_svg_path {
     static def apply(canvas: pdf_canvas, path: string) {
         runner := new pdf_svg_path(canvas);
         commands := parse(path);
-        for(i : _int64 = 0; i < commands.size(); i++) {
+        for(i : long = 0; i < commands.size(); i++) {
             runner.run(commands.at(i));
         }
     }
 
     /** how many numbers each command takes */
-    private static def parameter_count(c: _int64) : _int64 {
+    private static def parameter_count(c: long) : long {
         if(c == 'A' || c == 'a') { return 7; }
         if(c == 'C' || c == 'c') { return 6; }
         if(c == 'H' || c == 'h' || c == 'V' || c == 'v') { return 1; }
@@ -57,15 +57,15 @@ class pdf_svg_path {
         return 0 - 1;
     }
 
-    private static def is_command(c: _int64) : bool {
+    private static def is_command(c: long) : bool {
         return parameter_count(c) >= 0;
     }
 
-    private static def is_space(c: _int64) : bool {
+    private static def is_space(c: long) : bool {
         return c == 0x20 || c == 0x9 || c == 0xd || c == 0xa;
     }
 
-    private static def is_digit(c: _int64) : bool {
+    private static def is_digit(c: long) : bool {
         return c >= '0' && c <= '9';
     }
 
@@ -73,12 +73,12 @@ class pdf_svg_path {
      * Reads a number at `cursor`; `result[0]` is the index of its last character and `result[1]` its value.
      * Returns false when there is no number.
      */
-    private static def read_number(d: _int8[], cursor: _int64, result: decimal[]) : bool {
-        i : _int64 = cursor;
-        start : _int64 = cursor;
-        state : _int64 = 0;      // 0 none, 1 sign, 2 whole, 3 decimal point, 4 decimal, 5 e, 6 exponent sign, 7 exponent
+    private static def read_number(d: char[], cursor: long, result: double[]) : bool {
+        i : long = cursor;
+        start : long = cursor;
+        state : long = 0;      // 0 none, 1 sign, 2 whole, 3 decimal point, 4 decimal, 5 e, 6 exponent sign, 7 exponent
         while(i < sizeof(d)) {
-            c : _int64 = d[i];
+            c : long = d[i];
             if(c == '+' || c == '-') {
                 if(state == 0) { state = 1; i++; continue; }
                 if(state == 5) { state = 6; i++; continue; }
@@ -98,7 +98,7 @@ class pdf_svg_path {
         }
         text : string = new string(d, start, i);
         // an exponent without digits, or a lone sign, is not a number; parseFloat reads what it can
-        value : decimal = parse_float(text);
+        value : double = parse_float(text);
         if(value != value) {
             return false;
         }
@@ -108,9 +108,9 @@ class pdf_svg_path {
     }
 
     /** JavaScript's parseFloat: the longest number at the start of the text, NaN when there is none */
-    private static def parse_float(text: string) : decimal {
-        d : _int8[] = text.data!!;
-        end : _int64 = sizeof(d);
+    private static def parse_float(text: string) : double {
+        d : char[] = text.data!!;
+        end : long = sizeof(d);
         while(end > 0) {
             candidate : string = new string(d, 0, end);
             if(io_strings.is_number(candidate)) {
@@ -124,16 +124,16 @@ class pdf_svg_path {
     /** the commands of `path` */
     static def parse(path: string) : list<svg_command> {
         data := new list<svg_command>();
-        d : _int8[] = path.data!!;
-        command : _int64 = 0;
-        args := new list<decimal>();
-        args_count : _int64 = 0;
+        d : char[] = path.data!!;
+        command : long = 0;
+        args := new list<double>();
+        args_count : long = 0;
         can_have_comma : bool = false;
         had_comma : bool = false;
-        number := new decimal[2];
-        i : _int64 = 0;
+        number := new double[2];
+        i : long = 0;
         while(i < sizeof(d)) {
-            c : _int64 = d[i];
+            c : long = d[i];
             if(is_space(c)) {
                 i++;
                 continue;
@@ -158,7 +158,7 @@ class pdf_svg_path {
                     return data;
                 }
                 command = c;
-                args = new list<decimal>();
+                args = new list<double>();
                 args_count = parameter_count(command);
                 can_have_comma = false;
                 if(args_count == 0) {
@@ -170,11 +170,11 @@ class pdf_svg_path {
             if(command == 0) {
                 return data;
             }
-            new_cursor : _int64 = i;
+            new_cursor : long = i;
             found : bool = false;
-            value : decimal = 0;
+            value : double = 0;
             if(command == 'A' || command == 'a') {
-                position : _int64 = args.size();
+                position : long = args.size();
                 if(position == 0 || position == 1) {
                     if(c != '+' && c != '-') {
                         if(read_number(d, i, number)) { found = true; new_cursor = number[0]; value = number[1]; }
@@ -203,7 +203,7 @@ class pdf_svg_path {
                 data.add(made);
                 if(command == 'M') { command = 'L'; }
                 if(command == 'm') { command = 'l'; }
-                args = new list<decimal>();
+                args = new list<double>();
             }
         }
         return data;
@@ -211,7 +211,7 @@ class pdf_svg_path {
 
     private def run(c: svg_command) {
         a := c.args;
-        letter : _int64 = c.letter;
+        letter : long = c.letter;
         if(letter == 'M') {
             cx = a.at(0); cy = a.at(1); has_control = false; sx = cx; sy = cy;
             canvas.move_to(cx, cy);
@@ -245,8 +245,8 @@ class pdf_svg_path {
             solve_arc(cx, cy, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), a.at(5), a.at(6));
             cx = a.at(5); cy = a.at(6);
         } else if(letter == 'a') {
-            ex : decimal = a.at(5) + cx;
-            ey : decimal = a.at(6) + cy;
+            ex : double = a.at(5) + cx;
+            ey : double = a.at(6) + cy;
             solve_arc(cx, cy, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), ex, ey);
             cx = ex; cy = ey;
         } else if(letter == 'L') {
@@ -274,19 +274,19 @@ class pdf_svg_path {
         prev = upper(letter);
     }
 
-    private static def upper(c: _int64) : _int64 {
+    private static def upper(c: long) : long {
         if(c >= 'a' && c <= 'z') {
             return c - 32;
         }
         return c;
     }
 
-    private def quadratic(x1: decimal, y1: decimal, x: decimal, y: decimal) {
+    private def quadratic(x1: double, y1: double, x: double, y: double) {
         canvas.bezier_curve_to(cx + (2.0 / 3) * (x1 - cx), cy + (2.0 / 3) * (y1 - cy), x + (2.0 / 3) * (x1 - x), y + (2.0 / 3) * (y1 - y), x, y);
         px = x1; py = y1; has_control = true; cx = x; cy = y;
     }
 
-    private def smooth_quadratic(x: decimal, y: decimal) {
+    private def smooth_quadratic(x: double, y: double) {
         if(prev != 'Q' && prev != 'T') {
             px = cx; py = cy;
         } else {
@@ -296,7 +296,7 @@ class pdf_svg_path {
         quadratic(px, py, x, y);
     }
 
-    private def solve_arc(x: decimal, y: decimal, rx: decimal, ry: decimal, rot: decimal, large: decimal, sweep: decimal, ex: decimal, ey: decimal) {
+    private def solve_arc(x: double, y: double, rx: double, ry: double, rot: double, large: double, sweep: double, ex: double, ey: double) {
         if(x == ex && y == ey) {
             return;
         }
@@ -304,87 +304,87 @@ class pdf_svg_path {
             canvas.line_to(ex, ey);
             return;
         }
-        segments : decimal[] = arc_to_segments(ex, ey, rx, ry, large, sweep, rot, x, y);
-        for(i : _int64 = 0; i + 8 <= sizeof(segments); i += 8) {
-            one := new decimal[8];
-            for(k : _int64 = 0; k < 8; k++) {
+        segments : double[] = arc_to_segments(ex, ey, rx, ry, large, sweep, rot, x, y);
+        for(i : long = 0; i + 8 <= sizeof(segments); i += 8) {
+            one := new double[8];
+            for(k : long = 0; k < 8; k++) {
                 one[k] = segments[i + k];
             }
-            b : decimal[] = segment_to_bezier(one);
+            b : double[] = segment_to_bezier(one);
             canvas.bezier_curve_to(b[0], b[1], b[2], b[3], b[4], b[5]);
         }
     }
 
     /** from Inkscape's svgtopdf: the arc as segments of at most a quarter turn, eight numbers each: xc, yc, th0, th1, rx, ry, sin, cos */
-    private static def arc_to_segments(x: decimal, y: decimal, rx: decimal, ry: decimal, large: decimal, sweep: decimal, rotate_x: decimal, ox: decimal, oy: decimal) : decimal[] {
-        th : decimal = rotate_x * (PI / 180);
-        sin_th : decimal = sin(th);
-        cos_th : decimal = cos(th);
+    private static def arc_to_segments(x: double, y: double, rx: double, ry: double, large: double, sweep: double, rotate_x: double, ox: double, oy: double) : double[] {
+        th : double = rotate_x * (PI / 180);
+        sin_th : double = sin(th);
+        cos_th : double = cos(th);
         rx = abs(rx);
         ry = abs(ry);
-        x1p : decimal = cos_th * (ox - x) * 0.5 + sin_th * (oy - y) * 0.5;
-        y1p : decimal = cos_th * (oy - y) * 0.5 - sin_th * (ox - x) * 0.5;
-        pl : decimal = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        x1p : double = cos_th * (ox - x) * 0.5 + sin_th * (oy - y) * 0.5;
+        y1p : double = cos_th * (oy - y) * 0.5 - sin_th * (ox - x) * 0.5;
+        pl : double = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
         if(pl > 1) {
             pl = sqrt(pl);
             rx = rx * pl;
             ry = ry * pl;
         }
-        a00 : decimal = cos_th / rx;
-        a01 : decimal = sin_th / rx;
-        a10 : decimal = (0 - sin_th) / ry;
-        a11 : decimal = cos_th / ry;
-        x0 : decimal = a00 * ox + a01 * oy;
-        y0 : decimal = a10 * ox + a11 * oy;
-        x1 : decimal = a00 * x + a01 * y;
-        y1 : decimal = a10 * x + a11 * y;
-        dd : decimal = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
-        sfactor_sq : decimal = 1 / dd - 0.25;
+        a00 : double = cos_th / rx;
+        a01 : double = sin_th / rx;
+        a10 : double = (0 - sin_th) / ry;
+        a11 : double = cos_th / ry;
+        x0 : double = a00 * ox + a01 * oy;
+        y0 : double = a10 * ox + a11 * oy;
+        x1 : double = a00 * x + a01 * y;
+        y1 : double = a10 * x + a11 * y;
+        dd : double = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+        sfactor_sq : double = 1 / dd - 0.25;
         if(sfactor_sq < 0) {
             sfactor_sq = 0;
         }
-        sfactor : decimal = sqrt(sfactor_sq);
+        sfactor : double = sqrt(sfactor_sq);
         if(sweep == large) {
             sfactor = 0 - sfactor;
         }
-        xc : decimal = 0.5 * (x0 + x1) - sfactor * (y1 - y0);
-        yc : decimal = 0.5 * (y0 + y1) + sfactor * (x1 - x0);
-        th0 : decimal = atan2(y0 - yc, x0 - xc);
-        th1 : decimal = atan2(y1 - yc, x1 - xc);
-        th_arc : decimal = th1 - th0;
+        xc : double = 0.5 * (x0 + x1) - sfactor * (y1 - y0);
+        yc : double = 0.5 * (y0 + y1) + sfactor * (x1 - x0);
+        th0 : double = atan2(y0 - yc, x0 - xc);
+        th1 : double = atan2(y1 - yc, x1 - xc);
+        th_arc : double = th1 - th0;
         if(th_arc < 0 && sweep == 1) {
             th_arc = th_arc + 2 * PI;
         } else if(th_arc > 0 && sweep == 0) {
             th_arc = th_arc - 2 * PI;
         }
-        count : decimal = ceil(abs(th_arc / (PI * 0.5 + 0.001)));
-        result := new decimal[count * 8];
-        for(i : decimal = 0; i < count; i++) {
-            th2 : decimal = th0 + (i * th_arc) / count;
-            th3 : decimal = th0 + ((i + 1) * th_arc) / count;
-            at : _int64 = i * 8;
+        count : double = ceil(abs(th_arc / (PI * 0.5 + 0.001)));
+        result := new double[count * 8];
+        for(i : double = 0; i < count; i++) {
+            th2 : double = th0 + (i * th_arc) / count;
+            th3 : double = th0 + ((i + 1) * th_arc) / count;
+            at : long = i * 8;
             result[at] = xc; result[at + 1] = yc; result[at + 2] = th2; result[at + 3] = th3;
             result[at + 4] = rx; result[at + 5] = ry; result[at + 6] = sin_th; result[at + 7] = cos_th;
         }
         return result;
     }
 
-    private static def segment_to_bezier(s: decimal[]) : decimal[] {
-        cx : decimal = s[0]; cy : decimal = s[1]; th0 : decimal = s[2]; th1 : decimal = s[3];
-        rx : decimal = s[4]; ry : decimal = s[5]; sin_th : decimal = s[6]; cos_th : decimal = s[7];
-        a00 : decimal = cos_th * rx;
-        a01 : decimal = (0 - sin_th) * ry;
-        a10 : decimal = sin_th * rx;
-        a11 : decimal = cos_th * ry;
-        th_half : decimal = 0.5 * (th1 - th0);
-        t : decimal = ((8.0 / 3) * sin(th_half * 0.5) * sin(th_half * 0.5)) / sin(th_half);
-        x1 : decimal = cx + cos(th0) - t * sin(th0);
-        y1 : decimal = cy + sin(th0) + t * cos(th0);
-        x3 : decimal = cx + cos(th1);
-        y3 : decimal = cy + sin(th1);
-        x2 : decimal = x3 + t * sin(th1);
-        y2 : decimal = y3 - t * cos(th1);
-        return new decimal[] {
+    private static def segment_to_bezier(s: double[]) : double[] {
+        cx : double = s[0]; cy : double = s[1]; th0 : double = s[2]; th1 : double = s[3];
+        rx : double = s[4]; ry : double = s[5]; sin_th : double = s[6]; cos_th : double = s[7];
+        a00 : double = cos_th * rx;
+        a01 : double = (0 - sin_th) * ry;
+        a10 : double = sin_th * rx;
+        a11 : double = cos_th * ry;
+        th_half : double = 0.5 * (th1 - th0);
+        t : double = ((8.0 / 3) * sin(th_half * 0.5) * sin(th_half * 0.5)) / sin(th_half);
+        x1 : double = cx + cos(th0) - t * sin(th0);
+        y1 : double = cy + sin(th0) + t * cos(th0);
+        x3 : double = cx + cos(th1);
+        y3 : double = cy + sin(th1);
+        x2 : double = x3 + t * sin(th1);
+        y2 : double = y3 - t * cos(th1);
+        return new double[] {
             a00 * x1 + a01 * y1, a10 * x1 + a11 * y1,
             a00 * x2 + a01 * y2, a10 * x2 + a11 * y2,
             a00 * x3 + a01 * y3, a10 * x3 + a11 * y3

@@ -4,10 +4,10 @@ import ( std.io, std.math )
 
 /** a place where a text may be broken: before the character at `position`; `required` for a line end in the text */
 class line_break_point {
-    position : _int64;
+    position : long;
     required : bool;
 
-    line_break_point(position: _int64, required: bool) {
+    line_break_point(position: long, required: bool) {
         self->position = position;
         self->required = required;
     }
@@ -27,27 +27,27 @@ class line_break_point {
  */
 class line_breaker {
     /** closing punctuation nothing is broken before: `) ] } ! , . / ; : ?` */
-    private static def closes(p: _int64) : bool {
+    private static def closes(p: long) : bool {
         return p == ')' || p == ']' || p == '}' || p == '!' || p == ',' || p == '.' || p == '/' || p == ';' || p == ':' || p == '?'
             || p == 0x2019 || p == 0x201D || p == 0x3001 || p == 0x3002;
     }
 
     /** characters a break may follow: tab, soft hyphen, zero-width space, hyphens and dashes of Unicode */
-    private static def break_after(p: _int64) : bool {
+    private static def break_after(p: long) : bool {
         return p == 9 || p == 0xAD || p == 0x200B || p == 0x2010 || p == 0x2012 || p == 0x2013 || p == 0x2014 || p == 0x0B || p == 0x0C;
     }
 
-    private static def is_digit(p: _int64) : bool {
+    private static def is_digit(p: long) : bool {
         return p >= '0' && p <= '9';
     }
 
     /** the break opportunities of `points`, in order; the last one is at the end */
-    static def breaks(points: _int64[]) : list<line_break_point> {
+    static def breaks(points: long[]) : list<line_break_point> {
         result := new list<line_break_point>();
-        n : _int64 = sizeof(points);
-        for(i : _int64 = 1; i < n; i++) {
-            prev : _int64 = points[i - 1];
-            cur : _int64 = points[i];
+        n : long = sizeof(points);
+        for(i : long = 1; i < n; i++) {
+            prev : long = points[i - 1];
+            cur : long = points[i];
             if(prev == 10 || prev == 0x2028 || prev == 0x2029 || prev == 0x85) {
                 result.add(new line_break_point(i, true));
                 continue;
@@ -96,31 +96,31 @@ class line_breaker {
  */
 class pdf_line_wrapper {
     canvas : pdf_canvas;
-    horizontal_scaling : decimal = 100;
-    indent : decimal = 0;
+    horizontal_scaling : double = 100;
+    indent : double = 0;
     indent_all_lines : bool = false;
-    character_spacing : decimal = 0;
-    word_spacing : decimal = 0;
-    columns : _int64 = 1;
-    column_gap : decimal = 18;
-    line_width : decimal = 0;
-    space_left : decimal = 0;
-    start_x : decimal = 0;
-    start_y : decimal = 0;
-    column : _int64 = 1;
+    character_spacing : double = 0;
+    word_spacing : double = 0;
+    columns : long = 1;
+    column_gap : double = 18;
+    line_width : double = 0;
+    space_left : double = 0;
+    start_x : double = 0;
+    start_y : double = 0;
+    column : long = 1;
     ellipsis : string? = null;
     break_at_whitespace_only : bool = false;
-    continued_x : decimal = 0;
+    continued_x : double = 0;
     indent_applied : bool = false;
     /** the height given, or -1 for none (the text goes on to a new page) */
-    height : decimal = 0 - 1;
-    max_y : decimal = 0;
+    height : double = 0 - 1;
+    max_y : double = 0;
     last_line : bool = false;
     /** called with each line: the text, the options, this wrapper, and whether the next fragment continues the line */
     on_line : (string, text_options, pdf_line_wrapper?, bool)() = { t: string, o: text_options, w: pdf_line_wrapper?, c: bool -> };
     /** called when the text moves to a new page / column (the test of the port counts them) */
-    page_breaks : _int64 = 0;
-    column_breaks : _int64 = 0;
+    page_breaks : long = 0;
+    column_breaks : long = 0;
     /** what runs after the next line, in order (the indent taken back, the alignment restored) */
     private after_line : list<()()> = new list<()()>();
     private static const soft_hyphen : string = "­";
@@ -157,8 +157,8 @@ class pdf_line_wrapper {
 
     /** the first line of a paragraph: the indent (or the continuation offset) is applied, and taken back after the line */
     private def first_line(options: text_options) {
-        continuation : decimal = continued_x;
-        this_indent : decimal = indent;
+        continuation : double = continued_x;
+        this_indent : double = indent;
         if(continuation != 0) {
             this_indent = continuation;
         }
@@ -201,7 +201,7 @@ class pdf_line_wrapper {
     }
 
     /** the width of a word with the character and word spacing, in 32-bit float */
-    def word_width(word: string) : decimal {
+    def word_width(word: string) : double {
         return pdf_number.float32(canvas.text_layout.width_of(word, measuring_options()) + character_spacing + word_spacing);
     }
 
@@ -217,42 +217,42 @@ class pdf_line_wrapper {
         return measuring!!;
     }
 
-    private def can_fit(word: string, w: decimal) : bool {
+    private def can_fit(word: string, w: double) : bool {
         if(!word.ends_with(soft_hyphen)) {
             return w <= space_left;
         }
         return w - word_width(soft_hyphen) + word_width(hyphen) <= space_left;
     }
 
-    private static def is_whitespace_break(points: _int64[], bk: line_break_point) : bool {
+    private static def is_whitespace_break(points: long[], bk: line_break_point) : bool {
         if(bk.required || bk.position >= sizeof(points)) {
             return true;
         }
-        p : _int64 = points[bk.position - 1];
+        p : long = points[bk.position - 1];
         return pdf_chars.is_space(p) || p == 0xAD || p == 0x200B;
     }
 
     /** each word of `text` with its width and the break after it; `fn` returns false to stop */
-    private def each_word(text: string, fn: (string, decimal, line_break_point, line_break_point?)(bool)) {
+    private def each_word(text: string, fn: (string, double, line_break_point, line_break_point?)(bool)) {
         points := pdf_chars.code_points(text);
         breaks := line_breaker.breaks(points);
         last : line_break_point? = null;
-        widths := new dictionary<string, decimal>();
-        continued_line_width : decimal = 0 - 1;
+        widths := new dictionary<string, double>();
+        continued_line_width : double = 0 - 1;
         if(continued_x != 0) {
             continued_line_width = line_width;
         }
-        for(b : _int64 = 0; b < breaks.size(); b++) {
+        for(b : long = 0; b < breaks.size(); b++) {
             bk := breaks.at(b);
             if(break_at_whitespace_only && !is_whitespace_break(points, bk)) {
                 continue;
             }
-            from : _int64 = 0;
+            from : long = 0;
             if(last != null) {
                 from = last!!.position;
             }
             word : string = pdf_chars.text_of(points, from, bk.position);
-            w : decimal = 0;
+            w : double = 0;
             known := widths.at(word);
             if(known != null) {
                 w = known!!;
@@ -261,7 +261,7 @@ class pdf_line_wrapper {
                 widths.put(word, w);
             }
             go_on : bool = true;
-            whole_width : decimal = line_width;
+            whole_width : double = line_width;
             if(continued_line_width >= 0) {
                 whole_width = continued_line_width;
             }
@@ -270,7 +270,7 @@ class pdf_line_wrapper {
                 lbk : line_break_point? = last;
                 word_points := pdf_chars.code_points(word);
                 while(sizeof(word_points) > 0) {
-                    l : _int64 = 0;
+                    l : long = 0;
                     might_grow : bool = false;
                     if(w > space_left) {
                         l = max(0, ceil(space_left / (w / sizeof(word_points))));
@@ -301,8 +301,8 @@ class pdf_line_wrapper {
                     fbk := new line_break_point(bk.position, bk.required || l < sizeof(word_points));
                     go_on = fn(pdf_chars.text_of(word_points, 0, l), w, fbk, lbk);
                     lbk = new line_break_point(0, false);
-                    rest := new _int64[sizeof(word_points) - l];
-                    for(k : _int64 = 0; k < sizeof(rest); k++) {
+                    rest := new long[sizeof(word_points) - l];
+                    for(k : long = 0; k < sizeof(rest); k++) {
                         rest[k] = word_points[l + k];
                     }
                     word_points = rest;
@@ -322,10 +322,10 @@ class pdf_line_wrapper {
     }
 
     private buffer : string = "";
-    private text_width : decimal = 0;
-    private wc : _int64 = 0;
-    private lc : _int64 = 0;
-    private continue_y : decimal = 0;
+    private text_width : double = 0;
+    private wc : long = 0;
+    private lc : long = 0;
+    private continue_y : double = 0;
     private wrap_options : text_options = new text_options();
 
     private def emit_line(continues: bool) {
@@ -336,14 +336,14 @@ class pdf_line_wrapper {
         on_line(buffer, wrap_options, self, continues);
         pending := after_line;
         after_line = new list<()()>();
-        for(i : _int64 = 0; i < pending.size(); i++) {
+        for(i : long = 0; i < pending.size(); i++) {
             pending.at(i)();
         }
         lc++;
     }
 
     /** true when a line of height `lh` still fits; otherwise moves to the next section, false when there is none */
-    private def continue_if_full(lh: decimal) : bool {
+    private def continue_if_full(lh: double) : bool {
         if(pdf_number.float32(canvas.y + lh) <= max_y) {
             return true;
         }
@@ -373,7 +373,7 @@ class pdf_line_wrapper {
             break_at_whitespace_only = options.line_break_set!! == line_breaking.whitespace;
         }
         // make sure we're actually on the page, and that the first line is never alone at the bottom (orphans)
-        next_y : decimal = canvas.y + canvas.current_line_height(true);
+        next_y : double = canvas.y + canvas.current_line_height(true);
         if(canvas.y > max_y || next_y > max_y) {
             next_section();
         }
@@ -383,17 +383,17 @@ class pdf_line_wrapper {
         lc = 0;
         continue_y = canvas.y;
         kern_boundaries : bool = word_spacing == 0 && options.align_or_left() != text_align.justify;
-        kern_scale : decimal = canvas.text_size * horizontal_scaling / 100000;
+        kern_scale : double = canvas.text_size * horizontal_scaling / 100000;
         previous_word := new string[] { "" };
-        each_word(text, { word: string, w: decimal, bk: line_break_point, last: line_break_point? -> (bool)
+        each_word(text, { word: string, w: double, bk: line_break_point, last: line_break_point? -> (bool)
             if(last == null || last!!.required) {
                 first_line(options);
                 space_left = line_width;
             }
             // keep w independent of its neighbour: a word that wraps starts the next line at its original width
-            joined_width : decimal = w;
+            joined_width : double = w;
             if(kern_boundaries && buffer != "" && word != "") {
-                kern : decimal = canvas.current_font.boundary_kerning(previous_word[0], word);
+                kern : double = canvas.current_font.boundary_kerning(previous_word[0], word);
                 if(kern != 0) {
                     joined_width = pdf_number.float32(w + kern * kern_scale);
                 }
@@ -401,7 +401,7 @@ class pdf_line_wrapper {
             previous_word[0] = word;
             fits : bool = can_fit(word, joined_width);
             if(!fits && !kern_boundaries && word_spacing == 0 && buffer != "" && word != "") {
-                measured : decimal = word_width(buffer + word) - text_width;
+                measured : double = word_width(buffer + word) - text_width;
                 if(can_fit(word, measured)) {
                     joined_width = measured;
                     fits = true;
@@ -413,7 +413,7 @@ class pdf_line_wrapper {
                 wc++;
             }
             if(bk.required || !fits) {
-                lh : decimal = canvas.current_line_height(true);
+                lh : double = canvas.current_line_height(true);
                 if(height >= 0 && ellipsis != null && pdf_number.float32(canvas.y + lh * 2) > max_y && column >= columns) {
                     buffer = pdf_chars.trim_end(buffer);
                     text_width = word_width(buffer + ellipsis!!);
@@ -492,7 +492,7 @@ class pdf_line_wrapper {
             if(height >= 0) {
                 return false;
             }
-            old_margin : decimal = canvas.page().margins.left;
+            old_margin : double = canvas.page().margins.left;
             canvas.document.continue_on_new_page();
             if(start_x == old_margin) {
                 start_x = canvas.page().margins.left;

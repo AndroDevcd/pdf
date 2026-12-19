@@ -40,7 +40,7 @@ class orientation6_jpeg { }
 class padded_exif_jpeg { }
 
 /** an image embedded in a fresh document; the document's text and the image are given back */
-def embedded(bytes: _int8[]) : pdf_image {
+def embedded(bytes: char[]) : pdf_image {
     doc := plain();
     img := pdf_image.of_bytes(bytes);
     doc.canvas.image(img, 0, 0);
@@ -48,7 +48,7 @@ def embedded(bytes: _int8[]) : pdf_image {
 }
 
 /** the dictionary text of an embedded image's object */
-def image_dict(bytes: _int8[]) : string {
+def image_dict(bytes: char[]) : string {
     doc := plain();
     img := pdf_image.of_bytes(bytes);
     doc.canvas.image(img, 0, 0);
@@ -56,7 +56,7 @@ def image_dict(bytes: _int8[]) : string {
 }
 
 /** the decompressed stream of an object, as bytes */
-def inflated(doc: pdf_document, id: _int64) : _int8[] {
+def inflated(doc: pdf_document, id: long) : char[] {
     return zlib.decompress(stream_text(doc.to_text(), id).data!!);
 }
 
@@ -142,8 +142,8 @@ tests "pdf.images" {
         test "interlaced images are decoded and deflated again without a predictor" {
             failures := new list<string>();
             names := new string[] { "rgb 8 bit", "rgb 16 bit", "grey 8 bit", "palette 8 bit" };
-            sizes := new _int64[] { 32 * 32 * 3, 32 * 32 * 6, 32 * 32, 32 * 32 };
-            for(i : _int64 = 0; i < 4; i++) {
+            sizes := new long[] { 32 * 32 * 3, 32 * 32 * 6, 32 * 32, 32 * 32 };
+            for(i : long = 0; i < 4; i++) {
                 doc := plain();
                 img := pdf_image.of_bytes(interlaced_file(i));
                 doc.canvas.image(img, 0, 0);
@@ -173,7 +173,7 @@ tests "pdf.images" {
         }
         test "bytes that are no image are refused" {
             expect_throws<pdf_exception>() { pdf_image.of_bytes("not an image at all".data!!); };
-            expect_throws<pdf_exception>() { pdf_image.of_bytes(new _int8[] { 0 - 119, 0x50, 0x4E, 0x47, 0, 0 }); };
+            expect_throws<pdf_exception>() { pdf_image.of_bytes(new char[] { 0 - 119, 0x50, 0x4E, 0x47, 0, 0 }); };
         }
     }
 
@@ -203,7 +203,7 @@ tests "pdf.images" {
             cms := placements(doc);
             expect(cms.size()).named("a rotation and the placement").should_be(2);
             expect(cms.at(0).ends_with(" cm") && word(cms.at(0), 0) == "0" && word(cms.at(0), 1) == "1", "a quarter turn");
-            size : decimal[] = pdf_canvas.image_size(img, new image_options().width(100));
+            size : double[] = pdf_canvas.image_size(img, new image_options().width(100));
             expect(size[0]).should_be(100);
             expect(size[1]).named("the proportions of the turned picture").should_be_near(100.0 * img.width / img.height, 1e-6);
             plain_doc := plain();
@@ -215,11 +215,11 @@ tests "pdf.images" {
     tests "placement" {
         test "an image in the flow moves the position below it" {
             doc := plain();
-            y : decimal = doc.canvas.y;
+            y : double = doc.canvas.y;
             doc.canvas.image(pdf_image.of_bytes(bee_png.bytes()));
             expect(doc.canvas.y).should_be(y + 400);
             doc2 := plain();
-            y2 : decimal = doc2.canvas.y;
+            y2 : double = doc2.canvas.y;
             doc2.canvas.image(pdf_image.of_bytes(bee_png.bytes()), new image_options().flip_vertical());
             expect(doc2.canvas.y).named("a flip does not move the flow").should_be(y2 + 400);
         }
@@ -233,20 +233,20 @@ tests "pdf.images" {
         }
         test "fit, scale_down and cover" {
             img := pdf_image.of_bytes(bee_png.bytes());
-            fit : decimal[] = pdf_canvas.image_size(img, new image_options().fit(818, 800));
+            fit : double[] = pdf_canvas.image_size(img, new image_options().fit(818, 800));
             expect(fit[0]).named("fit enlarges").should_be_near(818, 1e-9);
             expect(fit[1]).should_be_near(800, 1e-9);
-            down : decimal[] = pdf_canvas.image_size(img, new image_options().scale_down(818, 800));
+            down : double[] = pdf_canvas.image_size(img, new image_options().scale_down(818, 800));
             expect("" + down[0] + "x" + down[1]).named("scale_down keeps a smaller image").should_be("409x400");
-            small : decimal[] = pdf_canvas.image_size(img, new image_options().scale_down(100, 1000));
+            small : double[] = pdf_canvas.image_size(img, new image_options().scale_down(100, 1000));
             expect(small[0]).should_be_near(100, 1e-9);
             expect(small[1]).named("scaled down in proportion").should_be_near(100.0 * 400 / 409, 1e-9);
-            both : decimal[] = pdf_canvas.image_size(img, new image_options().fit(818, 800).scale_down(818, 800));
+            both : double[] = pdf_canvas.image_size(img, new image_options().fit(818, 800).scale_down(818, 800));
             expect(both[0]).named("fit wins").should_be_near(818, 1e-9);
-            cover : decimal[] = pdf_canvas.image_size(img, new image_options().cover(100, 100));
+            cover : double[] = pdf_canvas.image_size(img, new image_options().cover(100, 100));
             expect(cover[1]).named("cover fills the box").should_be_near(100, 1e-9);
             expect(cover[0]).should_be_near(100.0 * 409 / 400, 1e-9);
-            scaled : decimal[] = pdf_canvas.image_size(img, new image_options().scale(0.5));
+            scaled : double[] = pdf_canvas.image_size(img, new image_options().scale(0.5));
             expect("" + scaled[0] + "x" + scaled[1]).should_be("204.5x200");
             expect(transforms(new image_options().scale_down(809, 800).align(image_align.center).valign(image_valign.bottom))).named("aligned in the box").should_be("409 0 0 -400 210 820 cm");
             expect(transforms(new image_options().fit(100, 100))).named("fit at the corner").should_be("100 0 0 -97.799511 10 117.799511 cm");
@@ -289,7 +289,7 @@ def first_content_of(options: image_options) : string {
 }
 
 /** the interlaced test files, by row */
-def interlaced_file(i: _int64) : _int8[] {
+def interlaced_file(i: long) : char[] {
     if(i == 0) { return interlaced_rgb_png.bytes(); }
     if(i == 1) { return interlaced_rgb16_png.bytes(); }
     if(i == 2) { return interlaced_gray_png.bytes(); }
